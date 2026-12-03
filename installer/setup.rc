@@ -1,0 +1,34 @@
+#include <windows.h>
+#include "../src/version.h"
+
+IDI_APPICON ICON "../assets/app.ico"
+1 RT_MANIFEST "../src/app.manifest"
+IDR_PAYLOAD_EXE RCDATA "../build/IslandPerfHud.exe"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     HUD_VERSION_MAJOR,HUD_VERSION_MINOR,HUD_VERSION_PATCH,0
+PRODUCTVERSION  HUD_VERSION_MAJOR,HUD_VERSION_MINOR,HUD_VERSION_PATCH,0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041504b0"
+        BEGIN
+            VALUE "CompanyName",      "Pietereq"
+            VALUE "FileDescription",  "Instalator Island Performance HUD"
+            VALUE "FileVersion",      HUD_VERSION_STR_A
+            VALUE "InternalName",     "IslandPerfHud-Setup"
+            VALUE "OriginalFilename", "IslandPerfHud-Setup.exe"
+            VALUE "ProductName",      "Island Performance HUD Installer"
+            VALUE "ProductVersion",   HUD_VERSION_STR_A
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0415, 1200
+    END
+END

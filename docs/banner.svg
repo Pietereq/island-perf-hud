@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070A10"/>
+      <stop offset="50%" stop-color="#0C121D"/>
+      <stop offset="100%" stop-color="#080B12"/>
+    </linearGradient>
+    <radialGradient id="glowL" cx="0.22" cy="0.5" r="0.45">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowR" cx="0.78" cy="0.5" r="0.42">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="pillBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#131823"/>
+      <stop offset="100%" stop-color="#090C12"/>
+    </linearGradient>
+    <linearGradient id="graphFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.02"/>
+    </linearGradient>
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="8" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="360" rx="22" fill="url(#bg)"/>
+  <rect width="1200" height="360" rx="22" fill="url(#glowL)"/>
+  <rect width="1200" height="360" rx="22" fill="url(#glowR)"/>
+  <rect x="1" y="1" width="1198" height="358" rx="21" fill="none" stroke="url(#accent)" stroke-opacity="0.25" stroke-width="1.5"/>
+
+  <!-- Subtle grid dots -->
+  <g fill="#94A3B8" opacity="0.10">
+    <circle cx="60" cy="48" r="1.5"/><circle cx="110" cy="48" r="1.5"/><circle cx="160" cy="48" r="1.5"/>
+    <circle cx="1040" cy="312" r="1.5"/><circle cx="1090" cy="312" r="1.5"/><circle cx="1140" cy="312" r="1.5"/>
+  </g>
+
+  <!-- App Icon Badge -->
+  <g transform="translate(88, 62)">
+    <rect x="0" y="0" width="76" height="76" rx="20" fill="#0B101A" stroke="url(#accent)" stroke-opacity="0.45" stroke-width="1.5"/>
+    <rect x="11" y="23" width="54" height="30" rx="15" fill="#06090F" stroke="url(#accent)" stroke-width="2.4" filter="url(#softGlow)"/>
+    <circle cx="24" cy="38" r="5" fill="#34D399"/>
+    <polyline points="35,39 40,39 43,31 47,45 51,34 54,39 58,39" fill="none" stroke="#F0FDFA" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="186" y="96" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="38" font-weight="800" fill="#F8FAFC" letter-spacing="-0.5">Island Performance HUD</text>
+  <text x="186" y="128" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" font-weight="500" fill="#94A3B8">Ultralekki, natywny HUD wydajnosci dla Windows 11/10 — zero DLL injection, 100% Riot Vanguard-safe</text>
+
+  <!-- Feature Pills -->
+  <g transform="translate(88, 160)" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600">
+    <rect x="0" y="0" width="142" height="28" rx="14" fill="#34D399" fill-opacity="0.12" stroke="#34D399" stroke-opacity="0.4"/>
+    <text x="71" y="18" text-anchor="middle" fill="#6EE7B7">Riot Vanguard Safe</text>
+
+    <rect x="154" y="0" width="166" height="28" rx="14" fill="#38BDF8" fill-opacity="0.12" stroke="#38BDF8" stroke-opacity="0.4"/>
+    <text x="237" y="18" text-anchor="middle" fill="#7DD3FC">C++20 Direct2D / DComp</text>
+
+    <rect x="332" y="0" width="184" height="28" rx="14" fill="#A78BFA" fill-opacity="0.12" stroke="#A78BFA" stroke-opacity="0.4"/>
+    <text x="424" y="18" text-anchor="middle" fill="#C4B5FD">NVIDIA / AMD / Intel Auto</text>
+
+    <rect x="528" y="0" width="164" height="28" rx="14" fill="#FBBF24" fill-opacity="0.12" stroke="#FBBF24" stroke-opacity="0.4"/>
+    <text x="610" y="18" text-anchor="middle" fill="#FDE68A">6 Motywow + Classic RTSS</text>
+  </g>
+
+  <!-- Live Hero Pill Mockup -->
+  <g transform="translate(88, 214)">
+    <rect x="-4" y="-4" width="1024" height="106" rx="26" fill="#34D399" fill-opacity="0.09" filter="url(#softGlow)"/>
+    <rect x="0" y="0" width="1016" height="98" rx="22" fill="url(#pillBg)" stroke="url(#accent)" stroke-opacity="0.65" stroke-width="1.5"/>
+    <line x1="28" y1="1.5" x2="988" y2="1.5" stroke="#FFFFFF" stroke-opacity="0.15" stroke-width="1"/>
+
+    <!-- Row 1: Hero FPS + 1% + 0.1% + FT + Frametime Sparkline -->
+    <circle cx="30" cy="30" r="8" fill="#34D399" fill-opacity="0.22"/>
+    <circle cx="30" cy="30" r="4.5" fill="#34D399"/>
+
+    <text x="50" y="34" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#94A3B8">FPS</text>
+    <text x="78" y="37" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="800" fill="#34D399">241</text>
+
+    <text x="142" y="34" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#94A3B8">1%</text>
+    <text x="164" y="35" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#E2E8F0">198</text>
+
+    <text x="216" y="34" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#94A3B8">0.1%</text>
+    <text x="249" y="35" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#CBD5E1">174</text>
+
+    <text x="302" y="34" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#94A3B8">FT</text>
+    <text x="322" y="35" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#F8FAFC">4.1</text>
+    <text x="352" y="35" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#94A3B8">ms</text>
+
+    <!-- Frametime Graph -->
+    <g transform="translate(766, 12)">
+      <rect x="0" y="0" width="224" height="34" rx="7" fill="#000000" fill-opacity="0.32"/>
+      <line x1="6" y1="17" x2="218" y2="17" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1"/>
+      <path d="M6,23 L22,22 L38,24 L54,21 L70,22 L86,16 L102,22 L118,23 L134,20 L150,22 L166,19 L182,22 L198,21 L218,22 L218,32 L6,32 Z" fill="url(#graphFill)"/>
+      <polyline points="6,23 22,22 38,24 54,21 70,22 86,16 102,22 118,23 134,20 150,22 166,19 182,22 198,21 218,22" fill="none" stroke="#34D399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Divider -->
+    <line x1="22" y1="53" x2="994" y2="53" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1"/>
+
+    <!-- Row 2: GPU | CPU | RAM -->
+    <g font-family="Segoe UI, Arial, sans-serif" transform="translate(24, 78)">
+      <text x="0" y="0" font-size="11" font-weight="700" fill="#94A3B8">GPU</text>
+      <text x="30" y="0" font-size="15" font-weight="700" fill="#F8FAFC">54<tspan font-size="11" fill="#94A3B8">°C</tspan></text>
+      <text x="72" y="0" font-size="15" font-weight="700" fill="#F8FAFC">98<tspan font-size="11" fill="#94A3B8">%</tspan></text>
+      <text x="112" y="0" font-size="15" font-weight="700" fill="#F8FAFC">2895<tspan font-size="11" fill="#94A3B8">MHz</tspan></text>
+      <text x="184" y="0" font-size="15" font-weight="700" fill="#F8FAFC">245<tspan font-size="11" fill="#94A3B8">W</tspan></text>
+      <text x="236" y="0" font-size="15" font-weight="700" fill="#F8FAFC">8.4<tspan font-size="11" fill="#94A3B8">GB</tspan></text>
+
+      <line x1="294" y1="-13" x2="294" y2="4" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+
+      <text x="312" y="0" font-size="11" font-weight="700" fill="#94A3B8">CPU</text>
+      <text x="342" y="0" font-size="15" font-weight="700" fill="#F8FAFC">61<tspan font-size="11" fill="#94A3B8">°C</tspan></text>
+      <text x="384" y="0" font-size="15" font-weight="700" fill="#F8FAFC">38<tspan font-size="11" fill="#94A3B8">%</tspan></text>
+      <text x="424" y="0" font-size="15" font-weight="700" fill="#F8FAFC">5225<tspan font-size="11" fill="#94A3B8">MHz</tspan></text>
+      <text x="496" y="0" font-size="15" font-weight="700" fill="#F8FAFC">68<tspan font-size="11" fill="#94A3B8">W</tspan></text>
+
+      <line x1="546" y1="-13" x2="546" y2="4" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+
+      <text x="564" y="0" font-size="11" font-weight="700" fill="#94A3B8">RAM</text>
+      <text x="598" y="0" font-size="15" font-weight="700" fill="#F8FAFC">16.4<tspan font-size="11" fill="#94A3B8">GB</tspan></text>
+
+      <text x="966" y="0" text-anchor="end" font-size="11" font-weight="600" fill="#64748B">RTX 5080 [NVML] • Ryzen 7 9800X3D [PawnIO]</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,20 @@
+# Build outputs
+build/
+out/
+cmake-build-*/
+*.exe
+*.res
+*.obj
+*.o
+*.pdb
+
+# Local runtime config & diagnostics
+config.json
+diag.txt
+
+# IDE & OS
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

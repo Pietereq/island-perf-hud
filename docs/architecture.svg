@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320">
+  <defs>
+    <linearGradient id="archBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#080C14"/>
+      <stop offset="100%" stop-color="#0D1422"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="320" rx="18" fill="url(#archBg)" stroke="#1E293B" stroke-width="1.2"/>
+  <text x="32" y="38" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="800" fill="#F8FAFC">Bezpieczna architektura Anti-Cheat (Zero DLL Injection • Zero WinRing0)</text>
+
+  <!-- Column 1: Safe Telemetry Sources -->
+  <g transform="translate(32, 62)" font-family="Segoe UI, Arial, sans-serif">
+    <rect width="330" height="72" rx="12" fill="#0F172A" stroke="#34D399" stroke-opacity="0.5"/>
+    <text x="16" y="26" font-size="13" font-weight="700" fill="#6EE7B7">ETW Frame Engine (Kernel Telemetry)</text>
+    <text x="16" y="46" font-size="11.5" fill="#94A3B8">Microsoft-Windows-DXGI / D3D9 / DXGKrnl</text>
+    <text x="16" y="62" font-size="11" fill="#64748B">FPS, Avg, 1% Low, 0.1% Low, Frametime (bez hookow)</text>
+
+    <rect y="84" width="330" height="72" rx="12" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.5"/>
+    <text x="16" y="110" font-size="13" font-weight="700" fill="#7DD3FC">GPU Auto-Detector (LoadLibrary)</text>
+    <text x="16" y="130" font-size="11.5" fill="#94A3B8">NVIDIA NVML • AMD ADL • Intel / DXGI+PDH</text>
+    <text x="16" y="146" font-size="11" fill="#64748B">Automatycznie wybiera dedykowana karte GPU</text>
+
+    <rect y="168" width="330" height="72" rx="12" fill="#0F172A" stroke="#A78BFA" stroke-opacity="0.5"/>
+    <text x="16" y="194" font-size="13" font-weight="700" fill="#C4B5FD">CPU &amp; RAM Auto-Detector (AMD / Intel)</text>
+    <text x="16" y="214" font-size="11.5" fill="#94A3B8">CPUID • PDH Turbo MHz • PawnIO / HWiNFO / ACPI</text>
+    <text x="16" y="230" font-size="11" fill="#64748B">Podpisane moduly AMDFamily17 + IntelMSR</text>
+  </g>
+
+  <!-- Arrows Col 1 -> Col 2 -->
+  <line x1="366" y1="98" x2="430" y2="162" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="366" y1="182" x2="430" y2="182" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="366" y1="266" x2="430" y2="202" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Column 2: Telemetry Hub & Health Evaluator -->
+  <g transform="translate(436, 98)" font-family="Segoe UI, Arial, sans-serif">
+    <rect width="290" height="168" rx="14" fill="#111A2E" stroke="#38BDF8" stroke-width="1.5"/>
+    <text x="145" y="34" text-anchor="middle" font-size="15" font-weight="800" fill="#F8FAFC">Telemetry Hub</text>
+    <text x="145" y="56" text-anchor="middle" font-size="11.5" fill="#94A3B8">Watek w tle (250–1000 ms)</text>
+    <line x1="20" y1="70" x2="270" y2="70" stroke="#FFFFFF" stroke-opacity="0.1"/>
+    <text x="20" y="94" font-size="12" fill="#CBD5E1">• Detekcja stutteru i spadkow FPS</text>
+    <text x="20" y="116" font-size="12" fill="#CBD5E1">• Plynne kolory (Szmaragd→Czerwien)</text>
+    <text x="20" y="138" font-size="12" fill="#CBD5E1">• Sync Dynamic Island (liveArtColor)</text>
+    <text x="20" y="158" font-size="11.5" fill="#6EE7B7">• WinHTTP Auto-Updater (GitHub)</text>
+  </g>
+
+  <!-- Arrows Col 2 -> Col 3 -->
+  <line x1="730" y1="154" x2="794" y2="122" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="730" y1="206" x2="794" y2="236" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Column 3: DirectComposition Renderer & UI -->
+  <g transform="translate(800, 62)" font-family="Segoe UI, Arial, sans-serif">
+    <rect width="368" height="114" rx="14" fill="#0F172A" stroke="#34D399" stroke-width="1.5"/>
+    <text x="18" y="28" font-size="14" font-weight="800" fill="#34D399">Direct2D + DirectComposition Overlay</text>
+    <text x="18" y="50" font-size="11.5" fill="#CBD5E1">Zewnetrzne okno click-through (WS_EX_TRANSPARENT)</text>
+    <text x="18" y="70" font-size="11.5" fill="#CBD5E1">60 Hz spring-animacje • DirectWrite cyfry tabelaryczne</text>
+    <text x="18" y="92" font-size="11.5" fill="#94A3B8">Obsluguje Borderless Windowed / Windowed / Desktop</text>
+
+    <rect y="128" width="368" height="112" rx="14" fill="#0F172A" stroke="#FBBF24" stroke-opacity="0.55" stroke-width="1.3"/>
+    <text x="18" y="156" font-size="14" font-weight="800" fill="#FDE68A">Tray + Ciemne Ustawienia + Instalator</text>
+    <text x="18" y="178" font-size="11.5" fill="#CBD5E1">Globalne skroty RegisterHotKey (bez WH_KEYBOARD_LL)</text>
+    <text x="18" y="198" font-size="11.5" fill="#CBD5E1">Podglad na zywo • config.json • 1-klik aktualizacja</text>
+    <text x="18" y="218" font-size="11.5" fill="#94A3B8">Przenosny pojedynczy .exe lub pelny Setup z deinstalatorem</text>
+  </g>
+</svg>
