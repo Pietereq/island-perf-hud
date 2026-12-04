@@ -4,6 +4,26 @@ Wszystkie istotne zmiany w projekcie **Island Performance HUD** są dokumentowan
 
 ---
 
+## [1.2.0] — 2026-12-04
+
+### 🎨 Nowość: ★ Kreator HUD (Drag-and-Drop Builder z podglądem na żywo)
+- **Interaktywna lista Drag-and-Drop w Ustawieniach:** chwytaj dowolny element (`≡`) i przeciągaj myszą w górę/w dół ze szmaragdowym wskaźnikiem wstawiania, włączaj/wyłączaj pojedyncze wiersze kliknięciem `[✓]`, dodawaj nowe metryki, **puste odstępy między sekcjami** oraz **własne nagłówki kategorii**.
+- **Podgląd wizualny na żywo prosto w oknie Ustawień:** natychmiast widzisz, jak będzie wyglądać Twój HUD z realnymi nazwami Twojego sprzętu (`Ryzen 7 9800X3D`, `RTX 5080`, itd.), kolorami, jednostkami i układem — jeszcze zanim zamkniesz Ustawienia (a jednocześnie zmienia się żywa nakładka na ekranie!).
+- **4 tryby nazwy dla każdego elementu z osobna:**
+  - `Domyślna` (np. `CPU Temp`, `RAM Usage`, `1% Low`),
+  - **`Nazwa podzespołu`** — automatycznie skraca i wstawia wykryty model CPU/GPU (np. `Ryzen 7 9800X3D`, `RTX 5080`, `Core i7-14700K`, `RX 7900 XTX` — po wysłaniu profilu znajomemu samo wyświetli *jego* sprzęt!),
+  - `Własna nazwa` — wpisz dowolny tekst aktualizowany na żywo przy każdym znaku,
+  - `Ukryj nazwę` — sama wartość + jednostka.
+- **Pełna kontrola koloru każdego napisu i każdej wartości:** niezależny wybór koloru nazwy i koloru wartości (`ChooseColor` + 8-kolorowa szybka paleta 1-klik) oraz opcjonalny **dynamiczny kolor wartości** (automatyczna zmiana na bursztyn/czerwień przy wysokich temperaturach lub spadkach FPS).
+- **Dowolne układanie wierszy:** każdy element może zaczynać **nowy wiersz** (`↵` — styl czystej listy z wyrównaniem lewo/prawo i jednostkami w indeksie górnym) albo stać **w tej samej linii co poprzedni** (`→` — styl poziomego paska/tabeli).
+- **3 gotowe szablony na start + pełny zapis w JSON:**
+  - `Szablon: Lista podzespołów` (zgrupowane sekcje CPU / GPU / FPS z odstępami i nazwami podzespołów),
+  - `Szablon: Pasek 1-liniowy` (kompaktowy poziomy pasek w pigułce),
+  - `Szablon: RTSS + Wykres` (wielowierszowa tabela z wykresem Frametime),
+  - Cały układ Kreatora zapisuje się w `config.json` i działa z 1-klik **Eksportem / Importem profilu do schowka (Discord)**.
+
+---
+
 ## [1.1.0] — 2026-12-04
 
 ### ✨ Nowe funkcje i ulepszenia UX

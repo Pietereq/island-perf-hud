@@ -24,8 +24,20 @@ constexpr COLORREF kColAccent  = RGB(52, 211, 153);
 constexpr COLORREF kColText    = RGB(238, 244, 250);
 constexpr COLORREF kColMuted   = RGB(148, 163, 184);
 
+constexpr uint32_t kQuickPalette[8] = {
+    0xF8FAFC, // Bialy
+    0x26B04A, // Zielony GPU
+    0x1E90E8, // Niebieski CPU
+    0xD69090, // Rozowy FPS
+    0xF5E02E, // Zolty wartosci
+    0xF5841A, // Pomaranczowy RTSS
+    0x34D399, // Szmaragd
+    0x38BDF8  // Cyjan
+};
+
 enum CtrlId : int {
     ID_TAB_APPEARANCE = 1001,
+    ID_TAB_BUILDER,
     ID_TAB_METRICS,
     ID_TAB_POSITION,
     ID_TAB_HOTKEYS,
@@ -35,6 +47,7 @@ enum CtrlId : int {
     ID_CMB_LAYOUT,
     ID_CMB_VIEWMODE,
     ID_BTN_QUICK_RTSS,
+    ID_BTN_QUICK_HWLIST,
     ID_CMB_COLORMODE,
     ID_BTN_PICKCOLOR,
     ID_CMB_FONT,
@@ -56,7 +69,27 @@ enum CtrlId : int {
     ID_CHK_LABELS,
     ID_CHK_UNITS,
 
-    // Tab 1: Metrics & Profiles
+    // Tab 1: Kreator HUD (Drag & Drop Builder)
+    ID_BTN_B_TPL_HW = 1601,
+    ID_BTN_B_TPL_BAR,
+    ID_BTN_B_TPL_RTSS,
+    ID_BTN_B_ACTIVATE,
+    ID_BTN_B_ADD_METRIC,
+    ID_BTN_B_ADD_SPACER,
+    ID_BTN_B_ADD_CAT,
+    ID_BTN_B_DUP,
+    ID_BTN_B_DEL,
+    ID_CMB_B_KIND,
+    ID_CMB_B_LBLMODE,
+    ID_EDT_B_CUSTOMLBL,
+    ID_CHK_B_SAMEROW,
+    ID_BTN_B_LBLCOLOR,
+    ID_BTN_B_VALCOLOR,
+    ID_CHK_B_DYNVAL,
+    ID_BTN_B_SWATCH_L0 = 1630, // 8 quick swatches for label color (1630..1637)
+    ID_BTN_B_SWATCH_V0 = 1640, // 8 quick swatches for value color (1640..1647)
+
+    // Tab 2: Metrics & Profiles
     ID_BTN_PRESET_COMP = 1201,
     ID_BTN_PRESET_GAME,
     ID_BTN_PRESET_RTSS,
@@ -87,7 +120,7 @@ enum CtrlId : int {
     ID_CHK_M_BATTERY,
     ID_CHK_M_BOTTLENECK,
 
-    // Tab 2: Position & Alerts
+    // Tab 3: Position & Alerts
     ID_CMB_ANCHOR = 1301,
     ID_CMB_MONITOR,
     ID_BTN_RESET_POS,
@@ -108,7 +141,7 @@ enum CtrlId : int {
     ID_LBL_FPSWARN,
     ID_CMB_POLL,
 
-    // Tab 3: Hotkeys & System
+    // Tab 4: Hotkeys & System
     ID_BTN_HK_VIS = 1401,
     ID_BTN_HK_MODE,
     ID_BTN_HK_POS,
@@ -130,6 +163,27 @@ void ApplyDarkTitlebar(HWND hwnd) {
     DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
     DWORD corner = 2;
     DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
+}
+
+bool PickColorDialog(HWND owner, uint32_t& inOutRgb) {
+    static COLORREF custom[16] = {
+        RGB(248, 250, 252), RGB(38, 176, 74), RGB(30, 144, 232), RGB(214, 144, 144),
+        RGB(245, 224, 46), RGB(245, 132, 26), RGB(52, 211, 153), RGB(56, 189, 248),
+        RGB(251, 76, 86), RGB(168, 85, 247), RGB(244, 114, 182), RGB(148, 163, 184)
+    };
+    CHOOSECOLORW cc{};
+    cc.lStructSize = sizeof(cc);
+    cc.hwndOwner = owner;
+    cc.lpCustColors = custom;
+    cc.rgbResult = RgbToColorRef(inOutRgb);
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+    if (ChooseColorW(&cc)) {
+        inOutRgb = (static_cast<uint32_t>(GetRValue(cc.rgbResult)) << 16) |
+                   (static_cast<uint32_t>(GetGValue(cc.rgbResult)) << 8) |
+                   static_cast<uint32_t>(GetBValue(cc.rgbResult));
+        return true;
+    }
+    return false;
 }
 
 bool CopyUtf8ToClipboard(HWND owner, const std::string& s) {
@@ -180,8 +234,10 @@ SettingsWindow::~SettingsWindow() {
 void SettingsWindow::Open(HINSTANCE hInst, HICON hIcon, const AppConfig& currentCfg,
                           const TelemetrySnapshot& hwInfo, OnConfigChangedFn onChange,
                           OnCheckUpdateFn onCheckUpdate,
-                          OnCopyBenchmarkFn onCopyBenchmark) {
+                          OnCopyBenchmarkFn onCopyBenchmark,
+                          int initialTab) {
     cfg_ = currentCfg;
+    if (cfg_.customItems.empty()) cfg_.customItems = MakeBuilderPresetHardwareList();
     hwInfo_ = hwInfo;
     onChange_ = std::move(onChange);
     onCheckUpdate_ = std::move(onCheckUpdate);
@@ -189,6 +245,7 @@ void SettingsWindow::Open(HINSTANCE hInst, HICON hIcon, const AppConfig& current
 
     if (IsOpen()) {
         PopulateFromConfig();
+        SwitchTab(initialTab);
         ShowWindow(hwnd_, SW_RESTORE);
         SetForegroundWindow(hwnd_);
         return;
@@ -228,11 +285,11 @@ void SettingsWindow::Open(HINSTANCE hInst, HICON hIcon, const AppConfig& current
     wc.lpszClassName = L"IslandPerfHudSettingsClass";
     RegisterClassExW(&wc);
 
-    constexpr int W = 640, H = 600;
+    constexpr int W = 796, H = 640;
     int sx = (GetSystemMetrics(SM_CXSCREEN) - W) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - H) / 2;
 
-    hwnd_ = CreateWindowExW(0, wc.lpszClassName, L"Island Performance HUD v" HUD_VERSION_STR_W L" — Ustawienia",
+    hwnd_ = CreateWindowExW(0, wc.lpszClassName, L"Island Performance HUD v" HUD_VERSION_STR_W L" — Studio Ustawien",
                             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                             sx, sy, W, H, nullptr, nullptr, hInst_, this);
     if (!hwnd_) return;
@@ -242,12 +299,14 @@ void SettingsWindow::Open(HINSTANCE hInst, HICON hIcon, const AppConfig& current
     ApplyDarkTitlebar(hwnd_);
     CreateControls();
     PopulateFromConfig();
-    SwitchTab(0);
+    SwitchTab(initialTab);
     ShowWindow(hwnd_, SW_SHOW);
     UpdateWindow(hwnd_);
 }
 
 void SettingsWindow::Close() {
+    builderList_.Destroy();
+    builderPreview_.Destroy();
     if (hwnd_ && IsWindow(hwnd_)) DestroyWindow(hwnd_);
     hwnd_ = nullptr;
     if (fontUi_) { DeleteObject(fontUi_); fontUi_ = nullptr; }
@@ -273,9 +332,59 @@ void SettingsWindow::DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
     HDC hdc = dis->hDC;
     RECT rc = dis->rcItem;
     int id = static_cast<int>(dis->CtlID);
+
+    // Quick color swatch buttons in Builder Inspector!
+    if ((id >= ID_BTN_B_SWATCH_L0 && id < ID_BTN_B_SWATCH_L0 + 8) ||
+        (id >= ID_BTN_B_SWATCH_V0 && id < ID_BTN_B_SWATCH_V0 + 8)) {
+        int idx = (id >= ID_BTN_B_SWATCH_V0) ? (id - ID_BTN_B_SWATCH_V0) : (id - ID_BTN_B_SWATCH_L0);
+        HBRUSH sb = CreateSolidBrush(RgbToColorRef(kQuickPalette[idx]));
+        HPEN sp = CreatePen(PS_SOLID, 1, RGB(240, 244, 248));
+        HGDIOBJ ob = SelectObject(hdc, sb);
+        HGDIOBJ op = SelectObject(hdc, sp);
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(sb);
+        DeleteObject(sp);
+        return;
+    }
+
+    // Color picker buttons with live color preview square
+    if (id == ID_BTN_B_LBLCOLOR || id == ID_BTN_B_VALCOLOR) {
+        int sel = builderList_.GetSelected();
+        uint32_t col = 0xFFFFFF;
+        if (sel >= 0 && sel < static_cast<int>(cfg_.customItems.size())) {
+            col = (id == ID_BTN_B_LBLCOLOR) ? cfg_.customItems[sel].labelColorRgb : cfg_.customItems[sel].valueColorRgb;
+        }
+        HBRUSH br = CreateSolidBrush(kColBtn);
+        HPEN pen = CreatePen(PS_SOLID, 1, kColBorder);
+        SelectObject(hdc, br);
+        SelectObject(hdc, pen);
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+        DeleteObject(br);
+        DeleteObject(pen);
+
+        HBRUSH sw = CreateSolidBrush(RgbToColorRef(col));
+        HPEN swp = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
+        SelectObject(hdc, sw);
+        SelectObject(hdc, swp);
+        RoundRect(hdc, rc.left + 6, rc.top + 5, rc.left + 22, rc.bottom - 5, 4, 4);
+        DeleteObject(sw);
+        DeleteObject(swp);
+
+        wchar_t txt[64] = {};
+        GetWindowTextW(dis->hwndItem, txt, 64);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, kColText);
+        SelectObject(hdc, fontSmall_);
+        RECT tr{rc.left + 26, rc.top, rc.right - 4, rc.bottom};
+        DrawTextW(hdc, txt, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
+
     bool isTab = (id >= ID_TAB_APPEARANCE && id <= ID_TAB_HOTKEYS);
     bool isActiveTab = isTab && ((id - ID_TAB_APPEARANCE) == activeTab_);
-    bool isPrimary = (id == ID_BTN_CLOSE || id == ID_BTN_QUICK_RTSS);
+    bool isPrimary = (id == ID_BTN_CLOSE || id == ID_BTN_QUICK_HWLIST || id == ID_BTN_B_ACTIVATE);
     bool pressed = (dis->itemState & ODS_SELECTED) != 0;
 
     COLORREF bg = isActiveTab ? kColBtnAct : (isPrimary ? RGB(22, 68, 56) : kColBtn);
@@ -313,7 +422,7 @@ void SettingsWindow::CreateControls() {
 
     auto add = [&](int tab, HWND h, HFONT f = nullptr) -> HWND {
         SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(f ? f : fontUi_), TRUE);
-        if (tab >= 0 && tab < 4) tabControls_[tab].push_back(h);
+        if (tab >= 0 && tab < 5) tabControls_[tab].push_back(h);
         return h;
     };
 
@@ -328,6 +437,14 @@ void SettingsWindow::CreateControls() {
                                           x, y, w, h, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), hInst_, nullptr));
         SetWindowTheme(c, L"DarkMode_CFD", nullptr);
         return c;
+    };
+
+    auto mkEdit = [&](int tab, int id, const wchar_t* text, int x, int y, int w, int h) {
+        HWND e = add(tab, CreateWindowExW(0, L"EDIT", text,
+                                          WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+                                          x, y, w, h, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), hInst_, nullptr));
+        SetWindowTheme(e, L"DarkMode_Explorer", nullptr);
+        return e;
     };
 
     auto mkCheck = [&](int tab, int id, const wchar_t* text, int x, int y, int w, int h) {
@@ -358,20 +475,21 @@ void SettingsWindow::CreateControls() {
                             L" [" + (hwInfo_.gpuBackend.empty() ? L"..." : hwInfo_.gpuBackend) + L"]   |   CPU: " +
                             (hwInfo_.cpuName.empty() ? L"Wykrywanie..." : hwInfo_.cpuName) +
                             L" [" + (hwInfo_.cpuTempSource.empty() ? L"..." : hwInfo_.cpuTempSource) + L"]";
-    mkLabel(-1, hwBanner.c_str(), 18, 12, 595, 20, ID_LBL_HWINFO, fontSmall_);
+    mkLabel(-1, hwBanner.c_str(), 18, 12, 745, 20, ID_LBL_HWINFO, fontSmall_);
 
-    // Modern dark owner-drawn top tabs
-    mkBtn(-1, ID_TAB_APPEARANCE, L"Wyglad i Czcionki", 18, 38, 144, 32);
-    mkBtn(-1, ID_TAB_METRICS,    L"Metryki i Profile", 168, 38, 144, 32);
-    mkBtn(-1, ID_TAB_POSITION,   L"Pozycja i Alerty",  318, 38, 144, 32);
-    mkBtn(-1, ID_TAB_HOTKEYS,    L"Skroty i System",   468, 38, 144, 32);
+    // 5 Top Tabs
+    mkBtn(-1, ID_TAB_APPEARANCE, L"Wyglad i Czcionki", 18,  38, 144, 32);
+    mkBtn(-1, ID_TAB_BUILDER,    L"★ Kreator HUD",     168, 38, 144, 32);
+    mkBtn(-1, ID_TAB_METRICS,    L"Metryki i Profile", 318, 38, 144, 32);
+    mkBtn(-1, ID_TAB_POSITION,   L"Pozycja i Alerty",  468, 38, 144, 32);
+    mkBtn(-1, ID_TAB_HOTKEYS,    L"Skroty i System",   618, 38, 144, 32);
 
     // =========================================================================
     // TAB 0: WYGLAD & CZCIONKI
     // =========================================================================
     int y = 84;
     mkLabel(0, L"Motyw UI:", 20, y + 3, 120, 22, 0, fontBold_);
-    HWND cmbTheme = mkCombo(0, ID_CMB_THEME, 145, y, 220, 200);
+    HWND cmbTheme = mkCombo(0, ID_CMB_THEME, 145, y, 240, 200);
     SendMessageW(cmbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dynamic OLED (Domyslny)"));
     SendMessageW(cmbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Frosted Glass"));
     SendMessageW(cmbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Cyber Neon"));
@@ -379,137 +497,212 @@ void SettingsWindow::CreateControls() {
     SendMessageW(cmbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dynamic Island Sync"));
     SendMessageW(cmbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Classic RTSS (Afterburner)"));
 
-    mkLabel(0, L"Tryb:", 380, y + 3, 45, 22, 0, fontBold_);
-    HWND cmbView = mkCombo(0, ID_CMB_VIEWMODE, 430, y, 180, 120);
+    mkLabel(0, L"Tryb:", 405, y + 3, 45, 22, 0, fontBold_);
+    HWND cmbView = mkCombo(0, ID_CMB_VIEWMODE, 455, y, 305, 120);
     SendMessageW(cmbView, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Mini-pigulka"));
     SendMessageW(cmbView, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Rozszerzony"));
 
-    y += 35;
+    y += 36;
     mkLabel(0, L"Uklad HUD:", 20, y + 3, 120, 22, 0, fontBold_);
-    HWND cmbLay = mkCombo(0, ID_CMB_LAYOUT, 145, y, 220, 180);
+    HWND cmbLay = mkCombo(0, ID_CMB_LAYOUT, 145, y, 240, 200);
     SendMessageW(cmbLay, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Pigulka 1-wierszowa"));
     SendMessageW(cmbLay, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Karta 2-wierszowa"));
     SendMessageW(cmbLay, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Pionowy pasek"));
     SendMessageW(cmbLay, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Classic OSD (Tabela RTSS)"));
-    mkBtn(0, ID_BTN_QUICK_RTSS, L"1-klik: Classic RTSS", 380, y - 1, 230, 27);
+    SendMessageW(cmbLay, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"★ Kreator (Wlasny uklad)"));
 
-    y += 35;
+    mkBtn(0, ID_BTN_QUICK_HWLIST, L"1-klik: Lista podzespolow", 405, y - 1, 180, 27);
+    mkBtn(0, ID_BTN_QUICK_RTSS,   L"1-klik: Classic RTSS",      593, y - 1, 167, 27);
+
+    y += 36;
     mkLabel(0, L"Kolorystyka:", 20, y + 3, 120, 22, 0, fontBold_);
-    HWND cmbCol = mkCombo(0, ID_CMB_COLORMODE, 145, y, 260, 160);
+    HWND cmbCol = mkCombo(0, ID_CMB_COLORMODE, 145, y, 360, 160);
     SendMessageW(cmbCol, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dynamiczna (Wydajnosc i Temp)"));
     SendMessageW(cmbCol, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Staly kolor akcentu"));
     SendMessageW(cmbCol, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Sync z Dynamic Island"));
-    mkBtn(0, ID_BTN_PICKCOLOR, L"Wybierz kolor...", 418, y - 1, 192, 27);
+    mkBtn(0, ID_BTN_PICKCOLOR, L"Wybierz kolor akcentu...", 520, y - 1, 240, 27);
 
-    y += 35;
+    y += 36;
     mkLabel(0, L"Czcionka:", 20, y + 3, 120, 22, 0, fontBold_);
-    HWND cmbFont = mkCombo(0, ID_CMB_FONT, 145, y, 260, 260);
+    HWND cmbFont = mkCombo(0, ID_CMB_FONT, 145, y, 360, 260);
     for (const auto& f : installedFonts_) SendMessageW(cmbFont, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(f.c_str()));
-    HWND cmbWt = mkCombo(0, ID_CMB_WEIGHT, 418, y, 192, 160);
+    HWND cmbWt = mkCombo(0, ID_CMB_WEIGHT, 520, y, 240, 160);
     SendMessageW(cmbWt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Regular (400)"));
     SendMessageW(cmbWt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (500)"));
     SendMessageW(cmbWt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"SemiBold (600)"));
     SendMessageW(cmbWt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Bold (700)"));
 
-    y += 35;
+    y += 36;
     mkLabel(0, L"Skala wykresu FT:", 20, y + 3, 125, 22);
-    HWND cmbFt = mkCombo(0, ID_CMB_FTSCALES, 145, y, 165, 160);
+    HWND cmbFt = mkCombo(0, ID_CMB_FTSCALES, 145, y, 220, 160);
     SendMessageW(cmbFt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Auto (dynamiczna)"));
     SendMessageW(cmbFt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"0-16.6 ms (60+ FPS)"));
     SendMessageW(cmbFt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"0-33.3 ms (30+ FPS)"));
     SendMessageW(cmbFt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"0-50 ms (szeroka)"));
 
-    mkLabel(0, L"Odsw. HUD (VRR):", 322, y + 3, 118, 22);
-    HWND cmbHz = mkCombo(0, ID_CMB_HUDHZ, 444, y, 166, 160);
+    mkLabel(0, L"Odswiezanie HUD (VRR):", 385, y + 3, 160, 22);
+    HWND cmbHz = mkCombo(0, ID_CMB_HUDHZ, 550, y, 210, 160);
     SendMessageW(cmbHz, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"2 Hz (Eko / RTSS)"));
     SendMessageW(cmbHz, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"5 Hz (Niskie)"));
     SendMessageW(cmbHz, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"15 Hz (Balans)"));
     SendMessageW(cmbHz, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30 Hz (Zalecane)"));
     SendMessageW(cmbHz, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"60 Hz (Ultra plynny)"));
 
-    y += 38;
+    y += 40;
     mkLabel(0, L"Skala HUD:", 20, y + 2, 120, 22);
-    mkSlider(0, ID_SLD_SCALE, 145, y, 385, 70, 180);
-    mkLabel(0, L"100%", 540, y + 2, 70, 22, ID_LBL_SCALE);
+    mkSlider(0, ID_SLD_SCALE, 145, y, 520, 70, 180);
+    mkLabel(0, L"100%", 680, y + 2, 80, 22, ID_LBL_SCALE);
 
-    y += 31;
+    y += 32;
     mkLabel(0, L"Krycie tla:", 20, y + 2, 120, 22);
-    mkSlider(0, ID_SLD_OPACITY, 145, y, 385, 0, 100);
-    mkLabel(0, L"88%", 540, y + 2, 70, 22, ID_LBL_OPACITY);
+    mkSlider(0, ID_SLD_OPACITY, 145, y, 520, 0, 100);
+    mkLabel(0, L"88%", 680, y + 2, 80, 22, ID_LBL_OPACITY);
 
-    y += 31;
+    y += 32;
     mkLabel(0, L"Zaokraglenie:", 20, y + 2, 120, 22);
-    mkSlider(0, ID_SLD_RADIUS, 145, y, 385, 0, 28);
-    mkLabel(0, L"18 px", 540, y + 2, 70, 22, ID_LBL_RADIUS);
+    mkSlider(0, ID_SLD_RADIUS, 145, y, 520, 0, 28);
+    mkLabel(0, L"18 px", 680, y + 2, 80, 22, ID_LBL_RADIUS);
 
-    y += 31;
+    y += 32;
     mkLabel(0, L"Jasnosc (HDR):", 20, y + 2, 120, 22);
-    mkSlider(0, ID_SLD_BRIGHT, 145, y, 385, 35, 100);
-    mkLabel(0, L"100%", 540, y + 2, 70, 22, ID_LBL_BRIGHT);
+    mkSlider(0, ID_SLD_BRIGHT, 145, y, 520, 35, 100);
+    mkLabel(0, L"100%", 680, y + 2, 80, 22, ID_LBL_BRIGHT);
 
-    y += 36;
-    mkCheck(0, ID_CHK_RTSSLBL,  L"Podpisy kolumn (Classic RTSS)", 20,  y, 215, 24);
-    mkCheck(0, ID_CHK_OLED,     L"Ochrona OLED (Pixel-Shift)",    248, y, 200, 24);
-    mkCheck(0, ID_CHK_GLOW,     L"Poswiata (Glow)",               460, y, 145, 24);
+    y += 38;
+    mkCheck(0, ID_CHK_RTSSLBL,  L"Podpisy kolumn (Classic RTSS)", 20,  y, 240, 24);
+    mkCheck(0, ID_CHK_OLED,     L"Ochrona OLED (Pixel-Shift)",    280, y, 230, 24);
+    mkCheck(0, ID_CHK_GLOW,     L"Poswiata (Glow)",               530, y, 180, 24);
 
-    y += 28;
-    mkCheck(0, ID_CHK_DIVIDERS, L"Separatory",                    20,  y, 130, 24);
-    mkCheck(0, ID_CHK_LABELS,   L"Etykiety (GPU/CPU)",            170, y, 160, 24);
-    mkCheck(0, ID_CHK_UNITS,    L"Jednostki (°C/W/MHz/MB)",       350, y, 210, 24);
+    y += 30;
+    mkCheck(0, ID_CHK_DIVIDERS, L"Separatory",                    20,  y, 180, 24);
+    mkCheck(0, ID_CHK_LABELS,   L"Etykiety (GPU/CPU)",            280, y, 200, 24);
+    mkCheck(0, ID_CHK_UNITS,    L"Jednostki (°C/W/MHz/MB)",       530, y, 220, 24);
 
     // =========================================================================
-    // TAB 1: METRYKI & PROFILE
+    // TAB 1: KREATOR HUD (DRAG-AND-DROP STUDIO + LIVE PREVIEW)
+    // =========================================================================
+    mkBtn(1, ID_BTN_B_TPL_HW,   L"Szablon: Lista podzespolow", 18,  80, 186, 27);
+    mkBtn(1, ID_BTN_B_TPL_BAR,  L"Szablon: Pasek 1-liniowy",   210, 80, 170, 27);
+    mkBtn(1, ID_BTN_B_TPL_RTSS, L"Szablon: RTSS + Wykres",     386, 80, 168, 27);
+    mkBtn(1, ID_BTN_B_ACTIVATE, L"Aktywuj uklad Kreatora",     560, 80, 202, 27);
+
+    mkLabel(1, L"Przeciagnij elementy mysza (≡) aby zmienic kolejnosc • kliknij [✓] aby wlaczyc/wylaczyc:", 18, 111, 350, 18, 0, fontSmall_);
+
+    // Left: Interactive Drag-and-Drop List
+    builderList_.Create(hInst_, hwnd_, 18, 132, 344, 368, &cfg_, &hwInfo_,
+        [this](int sel, bool modified) {
+            (void)sel;
+            PopulateBuilderInspector();
+            if (modified) {
+                cfg_.layout = LayoutStyle::CustomBuilder;
+                builderPreview_.Invalidate();
+                NotifyChanged(false);
+            }
+        });
+    tabControls_[1].push_back(builderList_.GetHwnd());
+
+    // Buttons under Drag-and-Drop List
+    mkBtn(1, ID_BTN_B_ADD_METRIC, L"+ Metryka",   18,  506, 76, 27);
+    mkBtn(1, ID_BTN_B_ADD_SPACER, L"+ Odstep",    99,  506, 70, 27);
+    mkBtn(1, ID_BTN_B_ADD_CAT,    L"+ Kategoria", 174, 506, 80, 27);
+    mkBtn(1, ID_BTN_B_DUP,        L"Kopia",       259, 506, 50, 27);
+    mkBtn(1, ID_BTN_B_DEL,        L"Usun",        313, 506, 49, 27);
+
+    // Top-Right: Live Visual Preview Canvas!
+    builderPreview_.Create(hInst_, hwnd_, 374, 114, 388, 224, &cfg_, &hwInfo_);
+    tabControls_[1].push_back(builderPreview_.GetHwnd());
+
+    // Bottom-Right: Selected Item Inspector
+    int ix = 374, iy = 346;
+    mkLabel(1, L"EDYCJA ZAZNACZONEGO ELEMENTU", ix, iy, 380, 18, 0, fontBold_);
+
+    iy += 22;
+    mkLabel(1, L"Metryka:", ix, iy + 3, 82, 20);
+    HWND cmbBK = mkCombo(1, ID_CMB_B_KIND, ix + 86, iy, 302, 260);
+    for (int k = 0; k <= static_cast<int>(MetricKind::CategoryHeader); ++k) {
+        SendMessageW(cmbBK, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(GetMetricFriendlyName(static_cast<MetricKind>(k)).c_str()));
+    }
+
+    iy += 31;
+    mkLabel(1, L"Tryb nazwy:", ix, iy + 3, 82, 20);
+    HWND cmbBL = mkCombo(1, ID_CMB_B_LBLMODE, ix + 86, iy, 165, 160);
+    SendMessageW(cmbBL, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Domyslna"));
+    SendMessageW(cmbBL, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Nazwa podzespolu"));
+    SendMessageW(cmbBL, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Wlasna nazwa"));
+    SendMessageW(cmbBL, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Ukryj nazwe"));
+    mkEdit(1, ID_EDT_B_CUSTOMLBL, L"", ix + 258, iy, 130, 24);
+
+    iy += 30;
+    mkCheck(1, ID_CHK_B_SAMEROW, L"W tej samej linii co poprzedni (→)", ix, iy, 232, 22);
+    mkCheck(1, ID_CHK_B_DYNVAL,  L"Dynamiczny kolor",                   ix + 238, iy, 150, 22);
+
+    iy += 28;
+    mkLabel(1, L"Kolor nazwy:", ix, iy + 4, 86, 20, 0, fontSmall_);
+    mkBtn(1, ID_BTN_B_LBLCOLOR, L"Wybierz...", ix + 86, iy, 96, 24);
+    for (int i = 0; i < 8; ++i) {
+        mkBtn(1, ID_BTN_B_SWATCH_L0 + i, L"", ix + 188 + i * 25, iy + 1, 21, 22);
+    }
+
+    iy += 30;
+    mkLabel(1, L"Kolor wart.:", ix, iy + 4, 86, 20, 0, fontSmall_);
+    mkBtn(1, ID_BTN_B_VALCOLOR, L"Wybierz...", ix + 86, iy, 96, 24);
+    for (int i = 0; i < 8; ++i) {
+        mkBtn(1, ID_BTN_B_SWATCH_V0 + i, L"", ix + 188 + i * 25, iy + 1, 21, 22);
+    }
+
+    // =========================================================================
+    // TAB 2: METRYKI & PROFILE
     // =========================================================================
     y = 84;
-    mkLabel(1, L"Profile:", 20, y + 4, 62, 22, 0, fontBold_);
-    mkBtn(1, ID_BTN_PRESET_COMP, L"Competitive",      88,  y, 118, 27);
-    mkBtn(1, ID_BTN_PRESET_GAME, L"Gaming (Zalec.)",  212, y, 130, 27);
-    mkBtn(1, ID_BTN_PRESET_RTSS, L"Classic RTSS",     348, y, 124, 27);
-    mkBtn(1, ID_BTN_PRESET_ALL,  L"Pelna telemetria", 478, y, 134, 27);
+    mkLabel(2, L"Profile:", 20, y + 4, 62, 22, 0, fontBold_);
+    mkBtn(2, ID_BTN_PRESET_COMP, L"Competitive",       88,  y, 150, 27);
+    mkBtn(2, ID_BTN_PRESET_GAME, L"Gaming (Zalecany)", 246, y, 165, 27);
+    mkBtn(2, ID_BTN_PRESET_RTSS, L"Classic RTSS",      419, y, 165, 27);
+    mkBtn(2, ID_BTN_PRESET_ALL,  L"Pelna telemetria",  592, y, 168, 27);
 
     y += 40;
-    mkLabel(1, L"KLATKI I CZAS (ETW)",    20,  y, 190, 20, 0, fontBold_);
-    mkLabel(1, L"KARTA GRAFICZNA (GPU)",  220, y, 190, 20, 0, fontBold_);
-    mkLabel(1, L"CPU, RAM I SYSTEM",      425, y, 185, 20, 0, fontBold_);
+    mkLabel(2, L"KLATKI I CZAS (ETW)",    20,  y, 230, 20, 0, fontBold_);
+    mkLabel(2, L"KARTA GRAFICZNA (GPU)",  270, y, 230, 20, 0, fontBold_);
+    mkLabel(2, L"CPU, RAM I SYSTEM",      520, y, 230, 20, 0, fontBold_);
 
-    y += 26;
-    int step = 27;
-    mkCheck(1, ID_CHK_M_FPS,        L"FPS (biezace)",        20, y + step * 0, 185, 24);
-    mkCheck(1, ID_CHK_M_AVGFPS,     L"Srednie FPS (Avg)",    20, y + step * 1, 185, 24);
-    mkCheck(1, ID_CHK_M_1LOW,       L"1% Low FPS",           20, y + step * 2, 185, 24);
-    mkCheck(1, ID_CHK_M_01LOW,      L"0.1% Low FPS",         20, y + step * 3, 185, 24);
-    mkCheck(1, ID_CHK_M_FT,         L"Frametime (ms)",       20, y + step * 4, 185, 24);
-    mkCheck(1, ID_CHK_M_GRAPH,      L"Wykres Frametime",     20, y + step * 5, 185, 24);
-    mkCheck(1, ID_CHK_M_PROC,       L"Nazwa aktywnej gry",   20, y + step * 6, 185, 24);
-    mkCheck(1, ID_CHK_M_CLOCK,      L"Zegar (HH:MM)",        20, y + step * 7, 185, 24);
-    mkCheck(1, ID_CHK_M_SESSION,    L"Czas sesji gry",       20, y + step * 8, 185, 24);
+    y += 28;
+    int step = 29;
+    mkCheck(2, ID_CHK_M_FPS,        L"FPS (biezace)",        20, y + step * 0, 220, 24);
+    mkCheck(2, ID_CHK_M_AVGFPS,     L"Srednie FPS (Avg)",    20, y + step * 1, 220, 24);
+    mkCheck(2, ID_CHK_M_1LOW,       L"1% Low FPS",           20, y + step * 2, 220, 24);
+    mkCheck(2, ID_CHK_M_01LOW,      L"0.1% Low FPS",         20, y + step * 3, 220, 24);
+    mkCheck(2, ID_CHK_M_FT,         L"Frametime (ms)",       20, y + step * 4, 220, 24);
+    mkCheck(2, ID_CHK_M_GRAPH,      L"Wykres Frametime",     20, y + step * 5, 220, 24);
+    mkCheck(2, ID_CHK_M_PROC,       L"Nazwa aktywnej gry",   20, y + step * 6, 220, 24);
+    mkCheck(2, ID_CHK_M_CLOCK,      L"Zegar (HH:MM)",        20, y + step * 7, 220, 24);
+    mkCheck(2, ID_CHK_M_SESSION,    L"Czas sesji gry",       20, y + step * 8, 220, 24);
 
-    mkCheck(1, ID_CHK_M_GPUTEMP,    L"Temperatura GPU (°C)", 220, y + step * 0, 190, 24);
-    mkCheck(1, ID_CHK_M_GPUHOT,     L"Hotspot GPU (°C)",     220, y + step * 1, 190, 24);
-    mkCheck(1, ID_CHK_M_GPUUSE,     L"Obciazenie GPU (%)",   220, y + step * 2, 190, 24);
-    mkCheck(1, ID_CHK_M_GPUCLK,     L"Taktowanie GPU (MHz)", 220, y + step * 3, 190, 24);
-    mkCheck(1, ID_CHK_M_GPUPWR,     L"Pobor mocy GPU (W)",   220, y + step * 4, 190, 24);
-    mkCheck(1, ID_CHK_M_GPUVRAM,    L"VRAM (GB / MB+MCLK)",  220, y + step * 5, 190, 24);
-    mkCheck(1, ID_CHK_M_GPUFAN,     L"Wentylator GPU (%)",   220, y + step * 6, 190, 24);
+    mkCheck(2, ID_CHK_M_GPUTEMP,    L"Temperatura GPU (°C)", 270, y + step * 0, 220, 24);
+    mkCheck(2, ID_CHK_M_GPUHOT,     L"Hotspot GPU (°C)",     270, y + step * 1, 220, 24);
+    mkCheck(2, ID_CHK_M_GPUUSE,     L"Obciazenie GPU (%)",   270, y + step * 2, 220, 24);
+    mkCheck(2, ID_CHK_M_GPUCLK,     L"Taktowanie GPU (MHz)", 270, y + step * 3, 220, 24);
+    mkCheck(2, ID_CHK_M_GPUPWR,     L"Pobor mocy GPU (W)",   270, y + step * 4, 220, 24);
+    mkCheck(2, ID_CHK_M_GPUVRAM,    L"VRAM (GB / MB+MCLK)",  270, y + step * 5, 220, 24);
+    mkCheck(2, ID_CHK_M_GPUFAN,     L"Wentylator GPU (%)",   270, y + step * 6, 220, 24);
 
-    mkCheck(1, ID_CHK_M_CPUTEMP,    L"Temperatura CPU (°C)", 425, y + step * 0, 185, 24);
-    mkCheck(1, ID_CHK_M_CPUUSE,     L"Obciazenie CPU (%)",   425, y + step * 1, 185, 24);
-    mkCheck(1, ID_CHK_M_CPUCLK,     L"Taktowanie CPU (MHz)", 425, y + step * 2, 185, 24);
-    mkCheck(1, ID_CHK_M_CPUPWR,     L"Pobor mocy CPU (W)",   425, y + step * 3, 185, 24);
-    mkCheck(1, ID_CHK_M_RAM,        L"Pamiec RAM (GB/MB)",   425, y + step * 4, 185, 24);
-    mkCheck(1, ID_CHK_M_BOTTLENECK, L"Wskaznik GPU/CPU-LIM", 425, y + step * 5, 185, 24);
-    mkCheck(1, ID_CHK_M_BATTERY,    L"Bateria laptopa (%)",  425, y + step * 6, 185, 24);
+    mkCheck(2, ID_CHK_M_CPUTEMP,    L"Temperatura CPU (°C)", 520, y + step * 0, 220, 24);
+    mkCheck(2, ID_CHK_M_CPUUSE,     L"Obciazenie CPU (%)",   520, y + step * 1, 220, 24);
+    mkCheck(2, ID_CHK_M_CPUCLK,     L"Taktowanie CPU (MHz)", 520, y + step * 2, 220, 24);
+    mkCheck(2, ID_CHK_M_CPUPWR,     L"Pobor mocy CPU (W)",   520, y + step * 3, 220, 24);
+    mkCheck(2, ID_CHK_M_RAM,        L"Pamiec RAM (GB/MB)",   520, y + step * 4, 220, 24);
+    mkCheck(2, ID_CHK_M_BOTTLENECK, L"Wskaznik GPU/CPU-LIM", 520, y + step * 5, 220, 24);
+    mkCheck(2, ID_CHK_M_BATTERY,    L"Bateria laptopa (%)",  520, y + step * 6, 220, 24);
 
-    int py = y + step * 9 + 14;
-    mkBtn(1, ID_BTN_EXPORT_PROF, L"Eksportuj profil do schowka (JSON)", 20, py, 285, 28);
-    mkBtn(1, ID_BTN_IMPORT_PROF, L"Importuj profil ze schowka (JSON)",  320, py, 290, 28);
+    int py = y + step * 9 + 18;
+    mkBtn(2, ID_BTN_EXPORT_PROF, L"Eksportuj caly profil + Kreator do schowka (JSON)", 20,  py, 360, 30);
+    mkBtn(2, ID_BTN_IMPORT_PROF, L"Importuj profil ze schowka (JSON)",                 396, py, 364, 30);
 
     // =========================================================================
-    // TAB 2: POZYCJA & ALERTY
+    // TAB 3: POZYCJA & ALERTY
     // =========================================================================
     y = 84;
-    mkLabel(2, L"Pozycja:", 20, y + 3, 72, 22, 0, fontBold_);
-    HWND cmbAnc = mkCombo(2, ID_CMB_ANCHOR, 95, y, 160, 200);
+    mkLabel(3, L"Pozycja:", 20, y + 3, 72, 22, 0, fontBold_);
+    HWND cmbAnc = mkCombo(3, ID_CMB_ANCHOR, 95, y, 200, 200);
     SendMessageW(cmbAnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Gora — Lewo"));
     SendMessageW(cmbAnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Gora — Srodek"));
     SendMessageW(cmbAnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Gora — Prawo"));
@@ -517,121 +710,156 @@ void SettingsWindow::CreateControls() {
     SendMessageW(cmbAnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dol — Srodek"));
     SendMessageW(cmbAnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dol — Prawo"));
 
-    mkLabel(2, L"Monitor:", 266, y + 3, 60, 22, 0, fontBold_);
-    HWND cmbMon = mkCombo(2, ID_CMB_MONITOR, 330, y, 165, 160);
+    mkLabel(3, L"Monitor:", 315, y + 3, 62, 22, 0, fontBold_);
+    HWND cmbMon = mkCombo(3, ID_CMB_MONITOR, 382, y, 230, 160);
     for (const auto& ml : monitorLabels_) SendMessageW(cmbMon, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ml.c_str()));
-    mkBtn(2, ID_BTN_RESET_POS, L"Reset pozycji", 505, y - 1, 105, 27);
+    mkBtn(3, ID_BTN_RESET_POS, L"Reset pozycji", 626, y - 1, 134, 27);
 
     y += 34;
-    mkLabel(2, L"Wskazowka: przytrzymaj Alt i przeciagnij HUD mysza w dowolne miejsce (z przyciaganiem do krawedzi).", 20, y, 590, 20, 0, fontSmall_);
-
-    y += 24;
-    mkCheck(2, ID_CHK_AUTOHIDE, L"Tryb 'Tylko w grach' — automatycznie ukrywaj HUD na pulpicie i w przegladarkach", 20, y, 585, 24);
-
-    y += 32;
-    mkLabel(2, L"Margines poziomy X:", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_MARGINX, 170, y, 360, 0, 260);
-    mkLabel(2, L"18 px", 540, y + 2, 70, 22, ID_LBL_MARGINX);
-
-    y += 30;
-    mkLabel(2, L"Margines pionowy Y:", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_MARGINY, 170, y, 360, 0, 260);
-    mkLabel(2, L"18 px", 540, y + 2, 70, 22, ID_LBL_MARGINY);
-
-    y += 36;
-    mkLabel(2, L"PROGI KOLOROW DYNAMICZNYCH (CIEPLO / ALERT)", 20, y, 420, 22, 0, fontBold_);
+    mkLabel(3, L"Wskazowka: przytrzymaj Alt i przeciagnij HUD mysza w dowolne miejsce (z przyciaganiem do krawedzi).", 20, y, 730, 20, 0, fontSmall_);
 
     y += 26;
-    mkLabel(2, L"GPU Cieplo (°C):", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_GPUWARN, 170, y, 360, 50, 90);
-    mkLabel(2, L"70 °C", 540, y + 2, 70, 22, ID_LBL_GPUWARN);
-
-    y += 28;
-    mkLabel(2, L"GPU Alert (°C):", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_GPUCRIT, 170, y, 360, 60, 100);
-    mkLabel(2, L"82 °C", 540, y + 2, 70, 22, ID_LBL_GPUCRIT);
-
-    y += 28;
-    mkLabel(2, L"CPU Cieplo (°C):", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_CPUWARN, 170, y, 360, 55, 95);
-    mkLabel(2, L"75 °C", 540, y + 2, 70, 22, ID_LBL_CPUWARN);
-
-    y += 28;
-    mkLabel(2, L"CPU Alert (°C):", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_CPUCRIT, 170, y, 360, 65, 105);
-    mkLabel(2, L"88 °C", 540, y + 2, 70, 22, ID_LBL_CPUCRIT);
-
-    y += 28;
-    mkLabel(2, L"Alert niskiego FPS:", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_FPSWARN, 170, y, 360, 20, 144);
-    mkLabel(2, L"60 FPS", 540, y + 2, 70, 22, ID_LBL_FPSWARN);
+    mkCheck(3, ID_CHK_AUTOHIDE, L"Tryb 'Tylko w grach' — automatycznie ukrywaj HUD na pulpicie i w przegladarkach", 20, y, 700, 24);
 
     y += 34;
-    mkLabel(2, L"Odswiezanie czujnikow:", 20, y + 3, 145, 22);
-    HWND cmbPoll = mkCombo(2, ID_CMB_POLL, 170, y, 175, 140);
+    mkLabel(3, L"Margines poziomy X:", 20, y + 2, 155, 22);
+    mkSlider(3, ID_SLD_MARGINX, 180, y, 485, 0, 260);
+    mkLabel(3, L"18 px", 680, y + 2, 80, 22, ID_LBL_MARGINX);
+
+    y += 32;
+    mkLabel(3, L"Margines pionowy Y:", 20, y + 2, 155, 22);
+    mkSlider(3, ID_SLD_MARGINY, 180, y, 485, 0, 260);
+    mkLabel(3, L"18 px", 680, y + 2, 80, 22, ID_LBL_MARGINY);
+
+    y += 38;
+    mkLabel(3, L"PROGI KOLOROW DYNAMICZNYCH (CIEPLO / ALERT)", 20, y, 460, 22, 0, fontBold_);
+
+    y += 28;
+    mkLabel(3, L"GPU Cieplo (°C):", 20, y + 2, 155, 22);
+    mkSlider(3, ID_SLD_GPUWARN, 180, y, 485, 50, 90);
+    mkLabel(3, L"70 °C", 680, y + 2, 80, 22, ID_LBL_GPUWARN);
+
+    y += 30;
+    mkLabel(3, L"GPU Alert (°C):", 20, y + 2, 155, 22);
+    mkSlider(3, ID_SLD_GPUCRIT, 180, y, 485, 60, 100);
+    mkLabel(3, L"82 °C", 680, y + 2, 80, 22, ID_LBL_GPUCRIT);
+
+    y += 30;
+    mkLabel(3, L"CPU Cieplo (°C):", 20, y + 2, 155, 22);
+    mkSlider(3, ID_SLD_CPUWARN, 180, y, 485, 55, 95);
+    mkLabel(3, L"75 °C", 680, y + 2, 80, 22, ID_LBL_CPUWARN);
+
+    y += 30;
+    mkLabel(3, L"CPU Alert (°C):", 20, y + 2, 155, 22);
+    mkSlider(3, ID_SLD_CPUCRIT, 180, y, 485, 65, 105);
+    mkLabel(3, L"88 °C", 680, y + 2, 80, 22, ID_LBL_CPUCRIT);
+
+    y += 30;
+    mkLabel(3, L"Alert niskiego FPS:", 20, y + 2, 155, 22);
+    mkSlider(3, ID_SLD_FPSWARN, 180, y, 485, 20, 144);
+    mkLabel(3, L"60 FPS", 680, y + 2, 80, 22, ID_LBL_FPSWARN);
+
+    y += 36;
+    mkLabel(3, L"Odswiezanie czujnikow:", 20, y + 3, 155, 22);
+    HWND cmbPoll = mkCombo(3, ID_CMB_POLL, 180, y, 220, 140);
     SendMessageW(cmbPoll, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"250 ms (Szybkie)"));
     SendMessageW(cmbPoll, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"500 ms (Zalecane)"));
     SendMessageW(cmbPoll, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1000 ms (Eko)"));
 
     // =========================================================================
-    // TAB 3: SKROTY & SYSTEM
+    // TAB 4: SKROTY & SYSTEM
     // =========================================================================
     y = 86;
-    mkLabel(3, L"Kliknij przycisk skrotu i wcisnij kombinacje (Delete lub Backspace wylacza dany skrot):", 20, y, 590, 22, 0, fontSmall_);
+    mkLabel(4, L"Kliknij przycisk skrotu i wcisnij kombinacje (Delete lub Backspace wylacza dany skrot):", 20, y, 730, 22, 0, fontSmall_);
 
+    y += 32;
+    mkLabel(4, L"Pokaz / Ukryj HUD:", 20, y + 5, 290, 22, 0, fontBold_);
+    mkBtn(4, ID_BTN_HK_VIS, L"Alt+F9", 320, y, 240, 28);
+
+    y += 40;
+    mkLabel(4, L"Przelacz tryb (Mini / Rozszerzony):", 20, y + 5, 290, 22, 0, fontBold_);
+    mkBtn(4, ID_BTN_HK_MODE, L"Alt+F10", 320, y, 240, 28);
+
+    y += 40;
+    mkLabel(4, L"Zmien pozycje na ekranie:", 20, y + 5, 290, 22, 0, fontBold_);
+    mkBtn(4, ID_BTN_HK_POS, L"Alt+F11", 320, y, 240, 28);
+
+    y += 40;
+    mkLabel(4, L"Resetuj statystyki (Avg / 1% / 0.1%):", 20, y + 5, 290, 22, 0, fontBold_);
+    mkBtn(4, ID_BTN_HK_RESET, L"Alt+F12", 320, y, 240, 28);
+
+    y += 50;
+    mkCheck(4, ID_CHK_AUTOSTART,      L"Autostart z Windows (zwykly — bez uprawnien Admin)", 20, y, 650, 24);
     y += 30;
-    mkLabel(3, L"Pokaz / Ukryj HUD:", 20, y + 5, 260, 22, 0, fontBold_);
-    mkBtn(3, ID_BTN_HK_VIS, L"Alt+F9", 290, y, 210, 28);
+    mkCheck(4, ID_CHK_AUTOSTART_ELEV, L"Autostart bez UAC (Harmonogram Zadan — pelna temp. i moc CPU PawnIO po restarcie!)", 20, y, 720, 24);
 
-    y += 38;
-    mkLabel(3, L"Przelacz tryb (Mini / Rozszerzony):", 20, y + 5, 260, 22, 0, fontBold_);
-    mkBtn(3, ID_BTN_HK_MODE, L"Alt+F10", 290, y, 210, 28);
+    y += 42;
+    mkBtn(4, ID_BTN_COPY_BENCH,   L"Kopiuj podsumowanie benchmarku (Discord)", 20,  y, 360, 30);
+    mkBtn(4, ID_BTN_CHECK_UPDATE, L"Sprawdz aktualizacje (GitHub)",           396, y, 364, 30);
 
-    y += 38;
-    mkLabel(3, L"Zmien pozycje na ekranie:", 20, y + 5, 260, 22, 0, fontBold_);
-    mkBtn(3, ID_BTN_HK_POS, L"Alt+F11", 290, y, 210, 28);
-
-    y += 38;
-    mkLabel(3, L"Resetuj statystyki (Avg / 1% / 0.1%):", 20, y + 5, 260, 22, 0, fontBold_);
-    mkBtn(3, ID_BTN_HK_RESET, L"Alt+F12", 290, y, 210, 28);
-
-    y += 46;
-    mkCheck(3, ID_CHK_AUTOSTART,      L"Autostart z Windows (zwykly — bez uprawnien Admin)", 20, y, 560, 24);
-    y += 28;
-    mkCheck(3, ID_CHK_AUTOSTART_ELEV, L"Autostart bez UAC (Harmonogram Zadan — pelna temp. i moc CPU PawnIO po restarcie!)", 20, y, 590, 24);
-
-    y += 38;
-    mkBtn(3, ID_BTN_COPY_BENCH,   L"Kopiuj podsumowanie benchmarku (Discord)", 20, y, 310, 28);
-    mkBtn(3, ID_BTN_CHECK_UPDATE, L"Sprawdz aktualizacje (GitHub)",           342, y, 268, 28);
-
-    y += 36;
+    y += 40;
     std::wstring initUpd = updateStatusText_.empty() ? L"Wersja: v" HUD_VERSION_STR_W L" (Pietereq/island-perf-hud)" : updateStatusText_;
-    mkLabel(3, initUpd.c_str(), 20, y, 590, 20, ID_LBL_UPDATE_STATUS, fontSmall_);
+    mkLabel(4, initUpd.c_str(), 20, y, 730, 20, ID_LBL_UPDATE_STATUS, fontSmall_);
 
-    y += 26;
+    y += 28;
     std::wstring statusInfo = L"Status ETW: " +
         std::wstring(hwInfo_.etwAvailable ? L"AKTYWNY (bez DLL injection, Riot Vanguard-safe)"
                                           : L"NIEDOSTEPNY (uruchom jako Admin lub dodaj konto do 'Performance Log Users')") +
         L"\r\nZrodlo temp. CPU: " + (hwInfo_.cpuTempSource.empty() ? L"Brak" : hwInfo_.cpuTempSource) +
         L"  |  Uprawnienia: " + (IsProcessElevated() ? L"Administrator" : L"Standardowe");
-    mkLabel(3, statusInfo.c_str(), 20, y, 590, 44, 0, fontSmall_);
+    mkLabel(4, statusInfo.c_str(), 20, y, 730, 44, 0, fontSmall_);
 
     // Footer
-    mkBtn(-1, ID_BTN_RESET_DEFAULTS, L"Przywroc domyslne", 18, 514, 165, 34);
-    mkBtn(-1, ID_BTN_CLOSE,          L"Zapisz i zamknij",  445, 514, 167, 34);
+    mkBtn(-1, ID_BTN_RESET_DEFAULTS, L"Przywroc domyslne", 18,  550, 180, 36);
+    mkBtn(-1, ID_BTN_CLOSE,          L"Zapisz i zamknij",  582, 550, 180, 36);
 }
 
 void SettingsWindow::SwitchTab(int tabIdx) {
-    activeTab_ = std::clamp(tabIdx, 0, 3);
-    for (int t = 0; t < 4; ++t) {
+    activeTab_ = std::clamp(tabIdx, 0, 4);
+    for (int t = 0; t < 5; ++t) {
         int show = (t == activeTab_) ? SW_SHOW : SW_HIDE;
         for (HWND h : tabControls_[t]) ShowWindow(h, show);
     }
-    for (int t = 0; t < 4; ++t) {
+    for (int t = 0; t < 5; ++t) {
         HWND btn = GetDlgItem(hwnd_, ID_TAB_APPEARANCE + t);
         if (btn) InvalidateRect(btn, nullptr, TRUE);
     }
+    if (activeTab_ == 1) {
+        PopulateBuilderInspector();
+        builderList_.Invalidate();
+        builderPreview_.Invalidate();
+    }
     InvalidateRect(hwnd_, nullptr, TRUE);
+}
+
+void SettingsWindow::PopulateBuilderInspector() {
+    if (!hwnd_) return;
+    syncingInspector_ = true;
+    int sel = builderList_.GetSelected();
+    bool valid = (sel >= 0 && sel < static_cast<int>(cfg_.customItems.size()));
+
+    EnableWindow(GetDlgItem(hwnd_, ID_CMB_B_KIND), valid);
+    EnableWindow(GetDlgItem(hwnd_, ID_CMB_B_LBLMODE), valid);
+    EnableWindow(GetDlgItem(hwnd_, ID_EDT_B_CUSTOMLBL), valid);
+    EnableWindow(GetDlgItem(hwnd_, ID_CHK_B_SAMEROW), valid);
+    EnableWindow(GetDlgItem(hwnd_, ID_CHK_B_DYNVAL), valid);
+    EnableWindow(GetDlgItem(hwnd_, ID_BTN_B_LBLCOLOR), valid);
+    EnableWindow(GetDlgItem(hwnd_, ID_BTN_B_VALCOLOR), valid);
+
+    if (valid) {
+        const auto& it = cfg_.customItems[sel];
+        SendDlgItemMessageW(hwnd_, ID_CMB_B_KIND, CB_SETCURSEL, static_cast<int>(it.kind), 0);
+        SendDlgItemMessageW(hwnd_, ID_CMB_B_LBLMODE, CB_SETCURSEL, static_cast<int>(it.labelMode), 0);
+        SetDlgItemTextW(hwnd_, ID_EDT_B_CUSTOMLBL, it.customLabel.c_str());
+        CheckDlgButton(hwnd_, ID_CHK_B_SAMEROW, it.sameRowAsPrev ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hwnd_, ID_CHK_B_DYNVAL, it.dynamicValueColor ? BST_CHECKED : BST_UNCHECKED);
+
+        bool canEditText = (it.labelMode == LabelMode::Custom || it.kind == MetricKind::CategoryHeader);
+        EnableWindow(GetDlgItem(hwnd_, ID_EDT_B_CUSTOMLBL), canEditText);
+        InvalidateRect(GetDlgItem(hwnd_, ID_BTN_B_LBLCOLOR), nullptr, TRUE);
+        InvalidateRect(GetDlgItem(hwnd_, ID_BTN_B_VALCOLOR), nullptr, TRUE);
+    }
+    syncingInspector_ = false;
 }
 
 void SettingsWindow::PopulateFromConfig() {
@@ -683,7 +911,12 @@ void SettingsWindow::PopulateFromConfig() {
     setChk(ID_CHK_LABELS, cfg_.showLabels);
     setChk(ID_CHK_UNITS, cfg_.showUnits);
 
-    // Tab 1
+    // Tab 1: Builder
+    builderList_.SetSelected(std::min(builderList_.GetSelected(), std::max(0, static_cast<int>(cfg_.customItems.size()) - 1)));
+    PopulateBuilderInspector();
+    builderPreview_.Invalidate();
+
+    // Tab 2: Metrics
     setChk(ID_CHK_M_FPS, cfg_.metrics.showFps);
     setChk(ID_CHK_M_AVGFPS, cfg_.metrics.showAvgFps);
     setChk(ID_CHK_M_1LOW, cfg_.metrics.showFps1Low);
@@ -710,7 +943,7 @@ void SettingsWindow::PopulateFromConfig() {
     setChk(ID_CHK_M_BOTTLENECK, cfg_.metrics.showBottleneck);
     setChk(ID_CHK_M_BATTERY, cfg_.metrics.showBattery);
 
-    // Tab 2
+    // Tab 3
     setCmb(ID_CMB_ANCHOR, static_cast<int>(cfg_.anchor));
     setCmb(ID_CMB_MONITOR, std::clamp(cfg_.monitorIndex, 0, static_cast<int>(monitorLabels_.size()) - 1));
     setChk(ID_CHK_AUTOHIDE, cfg_.autoHideDesktop);
@@ -732,7 +965,7 @@ void SettingsWindow::PopulateFromConfig() {
     int pollIdx = (cfg_.pollIntervalMs <= 300) ? 0 : (cfg_.pollIntervalMs <= 700 ? 1 : 2);
     setCmb(ID_CMB_POLL, pollIdx);
 
-    // Tab 3
+    // Tab 4
     SetDlgItemTextW(hwnd_, ID_BTN_HK_VIS, FormatHotkey(cfg_.hkToggleVisible).c_str());
     SetDlgItemTextW(hwnd_, ID_BTN_HK_MODE, FormatHotkey(cfg_.hkToggleMode).c_str());
     SetDlgItemTextW(hwnd_, ID_BTN_HK_POS, FormatHotkey(cfg_.hkCyclePosition).c_str());
@@ -745,7 +978,7 @@ void SettingsWindow::PopulateFromConfig() {
 
 void SettingsWindow::ApplyPreset(int presetId) {
     auto& m = cfg_.metrics;
-    if (presetId == 0) { // Competitive (ultra clean)
+    if (presetId == 0) { // Competitive
         cfg_.theme = UiTheme::DynamicOled;
         cfg_.layout = LayoutStyle::SingleRow;
         cfg_.viewMode = ViewMode::Mini;
@@ -766,7 +999,7 @@ void SettingsWindow::ApplyPreset(int presetId) {
         m.showGpuPower = true; m.showGpuVram = true; m.showGpuFan = false;
         m.showCpuTemp = true; m.showCpuUsage = true; m.showCpuClock = false; m.showCpuPower = true;
         m.showRam = true; m.showBottleneck = true;
-    } else if (presetId == 2) { // Classic RTSS crystal-clear table
+    } else if (presetId == 2) { // Classic RTSS
         cfg_.theme = UiTheme::ClassicRtss;
         cfg_.layout = LayoutStyle::ClassicOsd;
         cfg_.viewMode = ViewMode::Extended;
@@ -781,6 +1014,15 @@ void SettingsWindow::ApplyPreset(int presetId) {
         m.showGpuTemp = true; m.showGpuUsage = true; m.showGpuClock = true; m.showGpuPower = true; m.showGpuVram = true;
         m.showCpuTemp = true; m.showCpuUsage = true; m.showCpuClock = true; m.showCpuPower = true;
         m.showRam = true;
+    } else if (presetId == 4) { // Hardware List (Screenshot style!)
+        cfg_.theme = UiTheme::ClassicRtss;
+        cfg_.layout = LayoutStyle::CustomBuilder;
+        cfg_.viewMode = ViewMode::Extended;
+        cfg_.fontFamily = L"Segoe UI";
+        cfg_.fontWeight = 700;
+        cfg_.bgOpacity = 0.0f;
+        cfg_.cornerRadius = 8.0f;
+        cfg_.customItems = MakeBuilderPresetHardwareList();
     } else { // Full Telemetry
         cfg_.viewMode = ViewMode::Extended;
         m.showFps = true; m.showAvgFps = true; m.showFps1Low = true; m.showFps01Low = true;
@@ -890,10 +1132,12 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 case ID_SLD_OPACITY:
                     cfg_.bgOpacity = static_cast<float>(pos) / 100.0f;
                     SetDlgItemTextW(hwnd, ID_LBL_OPACITY, (std::to_wstring(pos) + L"%").c_str());
+                    builderPreview_.Invalidate();
                     break;
                 case ID_SLD_RADIUS:
                     cfg_.cornerRadius = static_cast<float>(pos);
                     SetDlgItemTextW(hwnd, ID_LBL_RADIUS, (std::to_wstring(pos) + L" px").c_str());
+                    builderPreview_.Invalidate();
                     break;
                 case ID_SLD_BRIGHT:
                     cfg_.textBrightness = static_cast<float>(pos) / 100.0f;
@@ -945,16 +1189,62 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 return 0;
             }
 
+            // Live edit custom label text in Builder Inspector
+            if (id == ID_EDT_B_CUSTOMLBL && code == EN_CHANGE && !syncingInspector_) {
+                int sel = builderList_.GetSelected();
+                if (sel >= 0 && sel < static_cast<int>(cfg_.customItems.size())) {
+                    wchar_t buf[128] = {};
+                    GetDlgItemTextW(hwnd, ID_EDT_B_CUSTOMLBL, buf, 128);
+                    cfg_.customItems[sel].customLabel = buf;
+                    cfg_.layout = LayoutStyle::CustomBuilder;
+                    builderList_.Invalidate();
+                    builderPreview_.Invalidate();
+                    NotifyChanged(false);
+                }
+                return 0;
+            }
+
             if (code == CBN_SELCHANGE) {
                 int sel = static_cast<int>(SendDlgItemMessageW(hwnd, id, CB_GETCURSEL, 0, 0));
                 if (sel < 0) break;
+
+                // Builder inspector combos
+                if (id == ID_CMB_B_KIND || id == ID_CMB_B_LBLMODE) {
+                    if (syncingInspector_) return 0;
+                    int idx = builderList_.GetSelected();
+                    if (idx >= 0 && idx < static_cast<int>(cfg_.customItems.size())) {
+                        auto& it = cfg_.customItems[idx];
+                        if (id == ID_CMB_B_KIND) {
+                            it.kind = static_cast<MetricKind>(sel);
+                            if (it.kind == MetricKind::CategoryHeader && it.customLabel.empty()) {
+                                it.customLabel = L"MOJA KATEGORIA";
+                                it.labelMode = LabelMode::Custom;
+                            }
+                        } else {
+                            it.labelMode = static_cast<LabelMode>(sel);
+                            if (it.labelMode == LabelMode::Custom && it.customLabel.empty()) {
+                                it.customLabel = GetMetricDefaultLabel(it.kind);
+                            }
+                        }
+                        cfg_.layout = LayoutStyle::CustomBuilder;
+                        PopulateBuilderInspector();
+                        builderList_.Invalidate();
+                        builderPreview_.Invalidate();
+                        NotifyChanged(false);
+                    }
+                    return 0;
+                }
+
                 switch (id) {
-                    case ID_CMB_THEME: cfg_.theme = static_cast<UiTheme>(sel); break;
+                    case ID_CMB_THEME: cfg_.theme = static_cast<UiTheme>(sel); builderPreview_.Invalidate(); break;
                     case ID_CMB_LAYOUT: cfg_.layout = static_cast<LayoutStyle>(sel); break;
                     case ID_CMB_VIEWMODE: cfg_.viewMode = static_cast<ViewMode>(sel); break;
                     case ID_CMB_COLORMODE: cfg_.colorMode = static_cast<ColorMode>(sel); break;
                     case ID_CMB_FONT:
-                        if (sel < static_cast<int>(installedFonts_.size())) cfg_.fontFamily = installedFonts_[sel];
+                        if (sel < static_cast<int>(installedFonts_.size())) {
+                            cfg_.fontFamily = installedFonts_[sel];
+                            builderPreview_.Invalidate();
+                        }
                         break;
                     case ID_CMB_WEIGHT: {
                         static constexpr int kW[4] = {400, 500, 600, 700};
@@ -987,26 +1277,175 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
             if (code == BN_CLICKED) {
                 auto chk = [&](int cid) { return IsDlgButtonChecked(hwnd, cid) == BST_CHECKED; };
+
+                // Quick color swatches in Builder Inspector
+                if (id >= ID_BTN_B_SWATCH_L0 && id < ID_BTN_B_SWATCH_L0 + 8) {
+                    int idx = builderList_.GetSelected();
+                    if (idx >= 0 && idx < static_cast<int>(cfg_.customItems.size())) {
+                        cfg_.customItems[idx].labelColorRgb = kQuickPalette[id - ID_BTN_B_SWATCH_L0];
+                        cfg_.layout = LayoutStyle::CustomBuilder;
+                        PopulateBuilderInspector();
+                        builderList_.Invalidate();
+                        builderPreview_.Invalidate();
+                        NotifyChanged(false);
+                    }
+                    return 0;
+                }
+                if (id >= ID_BTN_B_SWATCH_V0 && id < ID_BTN_B_SWATCH_V0 + 8) {
+                    int idx = builderList_.GetSelected();
+                    if (idx >= 0 && idx < static_cast<int>(cfg_.customItems.size())) {
+                        cfg_.customItems[idx].valueColorRgb = kQuickPalette[id - ID_BTN_B_SWATCH_V0];
+                        cfg_.customItems[idx].dynamicValueColor = false;
+                        cfg_.layout = LayoutStyle::CustomBuilder;
+                        PopulateBuilderInspector();
+                        builderList_.Invalidate();
+                        builderPreview_.Invalidate();
+                        NotifyChanged(false);
+                    }
+                    return 0;
+                }
+
                 switch (id) {
-                    case ID_BTN_QUICK_RTSS: ApplyPreset(2); return 0;
+                    case ID_BTN_QUICK_RTSS:   ApplyPreset(2); return 0;
+                    case ID_BTN_QUICK_HWLIST: ApplyPreset(4); return 0;
+
+                    // Builder template & list controls
+                    case ID_BTN_B_TPL_HW:
+                        ApplyPreset(4);
+                        return 0;
+                    case ID_BTN_B_TPL_BAR:
+                        cfg_.layout = LayoutStyle::CustomBuilder;
+                        cfg_.theme = UiTheme::DynamicOled;
+                        cfg_.bgOpacity = 0.88f;
+                        cfg_.cornerRadius = 18.0f;
+                        cfg_.customItems = MakeBuilderPresetInlineBar();
+                        PopulateFromConfig();
+                        NotifyChanged(false);
+                        return 0;
+                    case ID_BTN_B_TPL_RTSS:
+                        cfg_.layout = LayoutStyle::CustomBuilder;
+                        cfg_.theme = UiTheme::ClassicRtss;
+                        cfg_.bgOpacity = 0.15f;
+                        cfg_.cornerRadius = 8.0f;
+                        cfg_.customItems = MakeBuilderPresetRtssFull();
+                        PopulateFromConfig();
+                        NotifyChanged(false);
+                        return 0;
+                    case ID_BTN_B_ACTIVATE:
+                        cfg_.layout = LayoutStyle::CustomBuilder;
+                        PopulateFromConfig();
+                        NotifyChanged(false);
+                        return 0;
+
+                    case ID_BTN_B_ADD_METRIC: {
+                        CustomHudItem item{MetricKind::GpuPower, true, false, LabelMode::Default, L"", 0x26B04A, 0xF5E02E, false};
+                        int pos = std::clamp(builderList_.GetSelected() + 1, 0, static_cast<int>(cfg_.customItems.size()));
+                        cfg_.customItems.insert(cfg_.customItems.begin() + pos, item);
+                        cfg_.layout = LayoutStyle::CustomBuilder;
+                        builderList_.SetSelected(pos);
+                        PopulateBuilderInspector();
+                        builderPreview_.Invalidate();
+                        NotifyChanged(false);
+                        return 0;
+                    }
+                    case ID_BTN_B_ADD_SPACER: {
+                        CustomHudItem item{MetricKind::Spacer, true, false, LabelMode::Hidden, L"", 0xFFFFFF, 0xFFFFFF, false};
+                        int pos = std::clamp(builderList_.GetSelected() + 1, 0, static_cast<int>(cfg_.customItems.size()));
+                        cfg_.customItems.insert(cfg_.customItems.begin() + pos, item);
+                        cfg_.layout = LayoutStyle::CustomBuilder;
+                        builderList_.SetSelected(pos);
+                        PopulateBuilderInspector();
+                        builderPreview_.Invalidate();
+                        NotifyChanged(false);
+                        return 0;
+                    }
+                    case ID_BTN_B_ADD_CAT: {
+                        CustomHudItem item{MetricKind::CategoryHeader, true, false, LabelMode::Custom, L"MOJA SEKCJA", 0x34D399, 0x34D399, false};
+                        int pos = std::clamp(builderList_.GetSelected() + 1, 0, static_cast<int>(cfg_.customItems.size()));
+                        cfg_.customItems.insert(cfg_.customItems.begin() + pos, item);
+                        cfg_.layout = LayoutStyle::CustomBuilder;
+                        builderList_.SetSelected(pos);
+                        PopulateBuilderInspector();
+                        builderPreview_.Invalidate();
+                        NotifyChanged(false);
+                        return 0;
+                    }
+                    case ID_BTN_B_DUP: {
+                        int sel = builderList_.GetSelected();
+                        if (sel >= 0 && sel < static_cast<int>(cfg_.customItems.size())) {
+                            CustomHudItem copy = cfg_.customItems[sel];
+                            cfg_.customItems.insert(cfg_.customItems.begin() + sel + 1, copy);
+                            cfg_.layout = LayoutStyle::CustomBuilder;
+                            builderList_.SetSelected(sel + 1);
+                            PopulateBuilderInspector();
+                            builderPreview_.Invalidate();
+                            NotifyChanged(false);
+                        }
+                        return 0;
+                    }
+                    case ID_BTN_B_DEL: {
+                        int sel = builderList_.GetSelected();
+                        if (sel >= 0 && sel < static_cast<int>(cfg_.customItems.size()) && cfg_.customItems.size() > 1) {
+                            cfg_.customItems.erase(cfg_.customItems.begin() + sel);
+                            cfg_.layout = LayoutStyle::CustomBuilder;
+                            builderList_.SetSelected(std::min(sel, static_cast<int>(cfg_.customItems.size()) - 1));
+                            PopulateBuilderInspector();
+                            builderPreview_.Invalidate();
+                            NotifyChanged(false);
+                        }
+                        return 0;
+                    }
+                    case ID_CHK_B_SAMEROW: {
+                        int sel = builderList_.GetSelected();
+                        if (sel >= 0 && sel < static_cast<int>(cfg_.customItems.size())) {
+                            cfg_.customItems[sel].sameRowAsPrev = chk(id);
+                            cfg_.layout = LayoutStyle::CustomBuilder;
+                            builderList_.Invalidate();
+                            builderPreview_.Invalidate();
+                            NotifyChanged(false);
+                        }
+                        return 0;
+                    }
+                    case ID_CHK_B_DYNVAL: {
+                        int sel = builderList_.GetSelected();
+                        if (sel >= 0 && sel < static_cast<int>(cfg_.customItems.size())) {
+                            cfg_.customItems[sel].dynamicValueColor = chk(id);
+                            cfg_.layout = LayoutStyle::CustomBuilder;
+                            builderPreview_.Invalidate();
+                            NotifyChanged(false);
+                        }
+                        return 0;
+                    }
+                    case ID_BTN_B_LBLCOLOR: {
+                        int sel = builderList_.GetSelected();
+                        if (sel >= 0 && sel < static_cast<int>(cfg_.customItems.size())) {
+                            if (PickColorDialog(hwnd, cfg_.customItems[sel].labelColorRgb)) {
+                                cfg_.layout = LayoutStyle::CustomBuilder;
+                                PopulateBuilderInspector();
+                                builderList_.Invalidate();
+                                builderPreview_.Invalidate();
+                                NotifyChanged(false);
+                            }
+                        }
+                        return 0;
+                    }
+                    case ID_BTN_B_VALCOLOR: {
+                        int sel = builderList_.GetSelected();
+                        if (sel >= 0 && sel < static_cast<int>(cfg_.customItems.size())) {
+                            if (PickColorDialog(hwnd, cfg_.customItems[sel].valueColorRgb)) {
+                                cfg_.customItems[sel].dynamicValueColor = false;
+                                cfg_.layout = LayoutStyle::CustomBuilder;
+                                PopulateBuilderInspector();
+                                builderList_.Invalidate();
+                                builderPreview_.Invalidate();
+                                NotifyChanged(false);
+                            }
+                        }
+                        return 0;
+                    }
 
                     case ID_BTN_PICKCOLOR: {
-                        static COLORREF custom[16] = {
-                            RGB(52, 211, 153), RGB(56, 189, 248), RGB(168, 85, 247), RGB(251, 191, 36),
-                            RGB(251, 76, 86), RGB(244, 114, 182), RGB(248, 250, 252), RGB(99, 102, 241)
-                        };
-                        CHOOSECOLORW cc{};
-                        cc.lStructSize = sizeof(cc);
-                        cc.hwndOwner = hwnd;
-                        cc.lpCustColors = custom;
-                        cc.rgbResult = RGB((cfg_.staticAccentRgb >> 16) & 0xFF,
-                                           (cfg_.staticAccentRgb >> 8) & 0xFF,
-                                           cfg_.staticAccentRgb & 0xFF);
-                        cc.Flags = CC_FULLOPEN | CC_RGBINIT;
-                        if (ChooseColorW(&cc)) {
-                            cfg_.staticAccentRgb = (static_cast<uint32_t>(GetRValue(cc.rgbResult)) << 16) |
-                                                   (static_cast<uint32_t>(GetGValue(cc.rgbResult)) << 8) |
-                                                   static_cast<uint32_t>(GetBValue(cc.rgbResult));
+                        if (PickColorDialog(hwnd, cfg_.staticAccentRgb)) {
                             cfg_.colorMode = ColorMode::StaticAccent;
                             PopulateFromConfig();
                             NotifyChanged(false);
@@ -1018,7 +1457,7 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     case ID_CHK_GLOW:     cfg_.glowEffect = chk(id); NotifyChanged(); return 0;
                     case ID_CHK_DIVIDERS: cfg_.showDividers = chk(id); NotifyChanged(); return 0;
                     case ID_CHK_LABELS:   cfg_.showLabels = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_UNITS:    cfg_.showUnits = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_UNITS:    cfg_.showUnits = chk(id); builderPreview_.Invalidate(); NotifyChanged(); return 0;
 
                     case ID_BTN_PRESET_COMP: ApplyPreset(0); return 0;
                     case ID_BTN_PRESET_GAME: ApplyPreset(1); return 0;
@@ -1027,7 +1466,7 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
                     case ID_BTN_EXPORT_PROF: {
                         if (CopyUtf8ToClipboard(hwnd, SerializeConfigToJson(cfg_))) {
-                            MessageBoxW(hwnd, L"Profil konfiguracji (JSON) zostal skopiowany do schowka!\nMozesz wyslac go znajomemu na Discordzie.",
+                            MessageBoxW(hwnd, L"Caly profil (wraz z ukladem Kreatora HUD i kolorami) zostal skopiowany do schowka!",
                                         L"Eksport profilu", MB_OK | MB_ICONINFORMATION);
                         }
                         return 0;
@@ -1040,7 +1479,8 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                                 cfg_ = imported;
                                 PopulateFromConfig();
                                 NotifyChanged(true);
-                                MessageBoxW(hwnd, L"Zaimportowano profil ze schowka!", L"Import profilu", MB_OK | MB_ICONINFORMATION);
+                                MessageBoxW(hwnd, L"Zaimportowano profil (wraz z ukladem Kreatora HUD) ze schowka!",
+                                            L"Import profilu", MB_OK | MB_ICONINFORMATION);
                                 return 0;
                             }
                         }
@@ -1129,6 +1569,7 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
                     case ID_BTN_RESET_DEFAULTS:
                         cfg_ = AppConfig{};
+                        cfg_.customItems = MakeBuilderPresetHardwareList();
                         cfg_.startWithWindows = IsStartWithWindowsEnabled();
                         cfg_.startElevatedTask = IsElevatedTaskAutostartEnabled();
                         PopulateFromConfig();
@@ -1144,6 +1585,8 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             break;
         }
         case WM_DESTROY:
+            builderList_.Destroy();
+            builderPreview_.Destroy();
             hwnd_ = nullptr;
             capturingSlot_ = -1;
             return 0;

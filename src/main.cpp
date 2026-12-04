@@ -136,7 +136,7 @@ void CopyBenchmarkSummary(AppState& app) {
     app.tray.ShowInfoBalloon(L"Benchmark skopiowany (Discord)", report);
 }
 
-void OpenSettings(AppState& app) {
+void OpenSettings(AppState& app, int initialTab = 0) {
     auto snap = app.telemetry.GetSnapshot();
     app.settings.Open(app.hInst, app.tray.GetIcon(), app.cfg, snap,
         [&app](const hud::AppConfig& newCfg, bool hkChanged) {
@@ -148,7 +148,8 @@ void OpenSettings(AppState& app) {
         },
         [&app]() {
             CopyBenchmarkSummary(app);
-        });
+        },
+        initialTab);
 }
 
 void HandleAction(AppState& app, UINT cmd) {
@@ -224,8 +225,25 @@ void HandleAction(AppState& app, UINT cmd) {
             ApplyConfigEverywhere(app, false);
             if (app.settings.IsOpen()) app.settings.SyncFromConfig(app.cfg);
             break;
+        case hud::CMD_STYLE_HWLIST:
+            app.cfg.theme = hud::UiTheme::ClassicRtss;
+            app.cfg.layout = hud::LayoutStyle::CustomBuilder;
+            app.cfg.viewMode = hud::ViewMode::Extended;
+            app.cfg.fontFamily = L"Segoe UI";
+            app.cfg.fontWeight = 700;
+            app.cfg.bgOpacity = 0.0f;
+            app.cfg.cornerRadius = 8.0f;
+            if (app.cfg.customItems.empty()) {
+                app.cfg.customItems = hud::MakeBuilderPresetHardwareList();
+            }
+            ApplyConfigEverywhere(app, false);
+            if (app.settings.IsOpen()) app.settings.SyncFromConfig(app.cfg);
+            break;
         case hud::CMD_OPEN_SETTINGS:
-            OpenSettings(app);
+            OpenSettings(app, 0);
+            break;
+        case hud::CMD_OPEN_BUILDER:
+            OpenSettings(app, 1);
             break;
         case hud::CMD_RESTART_ADMIN: {
             wchar_t exePath[MAX_PATH] = {};

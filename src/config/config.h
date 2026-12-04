@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <string>
+#include <vector>
 #include <cstdint>
 
 namespace hud {
@@ -24,7 +25,8 @@ enum class LayoutStyle : int {
     SingleRow = 0,
     TwoRowCard = 1,
     CompactVertical = 2,
-    ClassicOsd = 3
+    ClassicOsd = 3,
+    CustomBuilder = 4
 };
 
 enum class ColorMode : int {
@@ -49,13 +51,61 @@ enum class FrametimeScale : int {
     Max50Ms = 3
 };
 
+enum class MetricKind : int {
+    CpuUsage = 0,
+    CpuTemp = 1,
+    CpuClock = 2,
+    CpuPower = 3,
+    RamMb = 4,
+    RamGb = 5,
+    GpuUsage = 6,
+    GpuTemp = 7,
+    GpuHotspot = 8,
+    GpuClock = 9,
+    GpuMemClock = 10,
+    GpuPower = 11,
+    GpuVramMb = 12,
+    GpuVramGb = 13,
+    GpuFan = 14,
+    Fps = 15,
+    AvgFps = 16,
+    Fps1Low = 17,
+    Fps01Low = 18,
+    FrametimeMs = 19,
+    FrametimeGraph = 20,
+    ProcessName = 21,
+    Clock = 22,
+    SessionTime = 23,
+    Battery = 24,
+    Bottleneck = 25,
+    Spacer = 26,
+    CategoryHeader = 27
+};
+
+enum class LabelMode : int {
+    Default = 0,
+    HardwareName = 1,
+    Custom = 2,
+    Hidden = 3
+};
+
+struct CustomHudItem {
+    MetricKind kind = MetricKind::Fps;
+    bool enabled = true;
+    bool sameRowAsPrev = false;
+    LabelMode labelMode = LabelMode::Default;
+    std::wstring customLabel;
+    uint32_t labelColorRgb = 0xFFFFFF;
+    uint32_t valueColorRgb = 0xF5E22E;
+    bool dynamicValueColor = false;
+};
+
 struct HotkeySpec {
     UINT modifiers = MOD_ALT;
     UINT vk = VK_F9;
 };
 
 struct MetricToggles {
-    // Frame / Performance
     bool showFps = true;
     bool showAvgFps = false;
     bool showFps1Low = true;
@@ -63,7 +113,6 @@ struct MetricToggles {
     bool showFrametime = true;
     bool showFrametimeGraph = true;
 
-    // GPU
     bool showGpuTemp = true;
     bool showGpuHotspot = false;
     bool showGpuUsage = true;
@@ -72,13 +121,11 @@ struct MetricToggles {
     bool showGpuVram = true;
     bool showGpuFan = false;
 
-    // CPU
     bool showCpuTemp = true;
     bool showCpuUsage = true;
     bool showCpuClock = true;
     bool showCpuPower = true;
 
-    // System & Extras (v1.1)
     bool showRam = true;
     bool showProcessName = false;
     bool showClock = false;
@@ -88,45 +135,40 @@ struct MetricToggles {
 };
 
 struct AppConfig {
-    // General & Mode
     bool visible = true;
     ViewMode viewMode = ViewMode::Extended;
     int pollIntervalMs = 500;
-    int hudRefreshHz = 30; // 2, 5, 15, 30, 60 (VRR/G-Sync safe!)
+    int hudRefreshHz = 30;
     bool autoHideDesktop = false;
     bool startWithWindows = false;
     bool startElevatedTask = false;
 
-    // Appearance & UI Style
     UiTheme theme = UiTheme::DynamicOled;
     LayoutStyle layout = LayoutStyle::TwoRowCard;
     ColorMode colorMode = ColorMode::PerformanceDynamic;
     uint32_t staticAccentRgb = 0x38BDF8;
 
-    // Typography, Readability & OLED/HDR
     std::wstring fontFamily = L"Segoe UI Variable";
     int fontWeight = 600;
     float scale = 1.0f;
     float bgOpacity = 0.88f;
     float cornerRadius = 18.0f;
     float borderIntensity = 0.85f;
-    float textBrightness = 1.0f; // 0.35 .. 1.0 (HDR/night dimming)
+    float textBrightness = 1.0f;
     FrametimeScale frametimeScale = FrametimeScale::Auto;
-    bool rtssColumnLabels = true; // Explicit column captions in Classic RTSS OSD
-    bool oledPixelShift = false;  // Subtle periodic pixel shift to prevent OLED burn-in
+    bool rtssColumnLabels = true;
+    bool oledPixelShift = false;
     bool showDividers = true;
     bool showUnits = true;
     bool showLabels = true;
     bool glowEffect = true;
 
-    // Performance Alert Thresholds
     float gpuWarnTemp = 70.0f;
     float gpuCritTemp = 82.0f;
     float cpuWarnTemp = 75.0f;
     float cpuCritTemp = 88.0f;
     float fpsWarnThreshold = 60.0f;
 
-    // Screen Placement
     Anchor anchor = Anchor::TopLeft;
     int monitorIndex = 0;
     int marginX = 18;
@@ -135,15 +177,23 @@ struct AppConfig {
     int customPosX = 18;
     int customPosY = 18;
 
-    // Metrics
     MetricToggles metrics;
+    std::vector<CustomHudItem> customItems;
 
-    // Hotkeys (vk == 0 means disabled)
     HotkeySpec hkToggleVisible{MOD_ALT, VK_F9};
     HotkeySpec hkToggleMode{MOD_ALT, VK_F10};
     HotkeySpec hkCyclePosition{MOD_ALT, VK_F11};
     HotkeySpec hkResetStats{MOD_ALT, VK_F12};
 };
+
+// Builder helpers & starter templates
+std::vector<CustomHudItem> MakeBuilderPresetHardwareList(); // Exact clean grouped look (Ryzen/RTX + Temps + RAM + FPS/Avg/1%)
+std::vector<CustomHudItem> MakeBuilderPresetInlineBar();    // Compact single-line inline pill
+std::vector<CustomHudItem> MakeBuilderPresetRtssFull();     // Multi-row grouped RTSS telemetry + graph
+
+std::wstring GetMetricDefaultLabel(MetricKind kind);
+std::wstring GetMetricFriendlyName(MetricKind kind);
+std::wstring ShortenHardwareName(const std::wstring& fullName);
 
 std::wstring GetConfigPath();
 std::string SerializeConfigToJson(const AppConfig& cfg);

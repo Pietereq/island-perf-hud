@@ -2,6 +2,7 @@
 
 #include "../config/config.h"
 #include "../telemetry/telemetry_types.h"
+#include "builder_widgets.h"
 #include <windows.h>
 #include <functional>
 #include <vector>
@@ -21,7 +22,8 @@ public:
     void Open(HINSTANCE hInst, HICON hIcon, const AppConfig& currentCfg,
               const TelemetrySnapshot& hwInfo, OnConfigChangedFn onChange,
               OnCheckUpdateFn onCheckUpdate = nullptr,
-              OnCopyBenchmarkFn onCopyBenchmark = nullptr);
+              OnCopyBenchmarkFn onCopyBenchmark = nullptr,
+              int initialTab = 0);
     void Close();
     bool IsOpen() const { return hwnd_ != nullptr && IsWindow(hwnd_); }
     void SyncFromConfig(const AppConfig& cfg);
@@ -34,6 +36,7 @@ private:
     void CreateControls();
     void SwitchTab(int tabIdx);
     void PopulateFromConfig();
+    void PopulateBuilderInspector();
     void ApplyPreset(int presetId);
     void NotifyChanged(bool hotkeysChanged = false);
     void BeginCaptureHotkey(int slot);
@@ -59,10 +62,14 @@ private:
     int activeTab_ = 0;
     int capturingSlot_ = -1;
     bool syncing_ = false;
+    bool syncingInspector_ = false;
 
-    std::vector<HWND> tabControls_[4];
+    std::vector<HWND> tabControls_[5];
     std::vector<std::wstring> installedFonts_;
     std::vector<std::wstring> monitorLabels_;
+
+    BuilderListWidget builderList_;
+    BuilderPreviewWidget builderPreview_;
 };
 
 } // namespace hud

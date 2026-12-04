@@ -34,8 +34,8 @@ Został zaprojektowany jako estetyczna alternatywa dla MSI Afterburner / RivaTun
 
 | Funkcja | Opis |
 | :--- | :--- |
-| 🎨 **6 motywów UI** | `Dynamic OLED`, `Frosted Glass`, `Cyber Neon`, `Minimal Stealth`, `Dynamic Island Sync` (Windhawk `liveArtColor`) oraz **`Classic RTSS (Afterburner)`** |
-| 🧩 **4 układy HUD** | `Pigułka 1-wierszowa`, `Karta 2-wierszowa`, `Pionowy pasek` oraz **`Classic OSD (Tabela RTSS)`** z czytelnymi podpisami kolumn (`TEMP`, `USE`, `CLOCK`, `POWER`, `FAN`, `VRAM`, `1% LOW`) i wykresem `Frametime` |
+| 🛠️ **★ Kreator HUD (Drag & Drop)** | Przeciągaj kolejność metryk myszą w Ustawieniach z **podglądem na żywo**, dodawaj **odstępy i kategorie**, łącz w jedną linię lub osobne wiersze, ustawiaj **nazwę podzespołu** (np. `Ryzen 7 9800X3D`, `RTX 5080`), własny tekst i osobne kolory każdego napisu i wartości! |
+| 🎨 **6 motywów UI + 5 układów** | `Dynamic OLED`, `Frosted Glass`, `Cyber Neon`, `Minimal Stealth`, `Dynamic Island Sync`, **`Classic RTSS (Afterburner)`** oraz **`Kreator (Własny układ)`** |
 | 🔤 **Dowolne czcionki + HDR/OLED** | Pełny wybór czcionek Windows + **cyfry tabelaryczne (`tnum`)**, ochrona **OLED Pixel-Shift** oraz suwak **jasności HDR** |
 | ⚡ **Przyjazny dla G-Sync / FreeSync** | Konfigurowalne odświeżanie HUD (`2–60 Hz`), `Present(0, 0)`, cache pędzli D2D i sortowanie percentyli co 300 ms — niemal zerowy narzut CPU/GPU |
 | 🎮 **Tryb „Tylko w grach” + Drag** | Przeciąganie myszą **`Alt + LPM`** z magnetycznym przyciąganiem, automatyczne ukrywanie na pulpicie i czarna lista przeglądarek/Discorda |

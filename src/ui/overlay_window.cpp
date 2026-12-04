@@ -1,4 +1,5 @@
 #include "overlay_window.h"
+#include "custom_item_eval.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1080,14 +1081,45 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
     // 2. Build layout content
     std::vector<MetricChip> row1, row2;
     std::vector<OsdRow> osdRows;
+    std::vector<std::vector<ResolvedCustomItem>> customRows;
     bool showGraph = false;
 
     LayoutStyle effectiveLayout = cfg_.layout;
-    if (cfg_.viewMode == ViewMode::Mini && effectiveLayout != LayoutStyle::ClassicOsd) {
+    if (cfg_.viewMode == ViewMode::Mini &&
+        effectiveLayout != LayoutStyle::ClassicOsd &&
+        effectiveLayout != LayoutStyle::CustomBuilder) {
         effectiveLayout = LayoutStyle::SingleRow;
     }
 
-    if (effectiveLayout == LayoutStyle::ClassicOsd) {
+    if (effectiveLayout == LayoutStyle::CustomBuilder) {
+        const auto& items = cfg_.customItems;
+        for (const auto& it : items) {
+            if (!it.enabled) continue;
+            auto ev = EvaluateCustomItem(it, snap, cfg_, false);
+            if (!ev.available) continue;
+
+            if (ev.kind == MetricKind::Spacer ||
+                ev.kind == MetricKind::CategoryHeader ||
+                ev.kind == MetricKind::FrametimeGraph ||
+                !ev.sameRowAsPrev ||
+                customRows.empty() ||
+                customRows.back().front().kind == MetricKind::Spacer ||
+                customRows.back().front().kind == MetricKind::CategoryHeader ||
+                customRows.back().front().kind == MetricKind::FrametimeGraph) {
+                customRows.push_back({std::move(ev)});
+            } else {
+                customRows.back().push_back(std::move(ev));
+            }
+        }
+        if (customRows.empty()) {
+            ResolvedCustomItem fallback{};
+            fallback.label = L"HUD";
+            fallback.value = L"ON";
+            fallback.labelColorRgb = 0x34D399;
+            fallback.valueColorRgb = 0xFFFFFF;
+            customRows.push_back({fallback});
+        }
+    } else if (effectiveLayout == LayoutStyle::ClassicOsd) {
         BuildClassicOsdRows(snap, osdRows, showGraph);
     } else {
         BuildChips(snap, row1, row2, showGraph);
@@ -1144,7 +1176,54 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
     float targetW = 180.0f * s;
     float targetH = 38.0f * s;
 
-    if (effectiveLayout == LayoutStyle::ClassicOsd) {
+    // CustomBuilder geometry
+    float cbRowH = 22.0f * s;
+    float cbSpacerH = 11.0f * s;
+    float cbGraphH = 46.0f * s;
+    float cbMaxLabelW = 0.0f;
+    float cbMaxValUnitW = 0.0f;
+
+    if (effectiveLayout == LayoutStyle::CustomBuilder) {
+        float maxInlineW = 150.0f * s;
+        float totalH = padY * 2.0f;
+        for (const auto& r : customRows) {
+            if (r.front().kind == MetricKind::Spacer) {
+                totalH += cbSpacerH;
+                continue;
+            }
+            if (r.front().kind == MetricKind::FrametimeGraph) {
+                totalH += cbGraphH + 4.0f * s;
+                maxInlineW = std::max(maxInlineW, 250.0f * s);
+                continue;
+            }
+            if (r.front().kind == MetricKind::CategoryHeader) {
+                totalH += cbRowH;
+                maxInlineW = std::max(maxInlineW, MeasureTextWidth(r.front().label, fmtOsdBold_) + 12.0f * s);
+                continue;
+            }
+            totalH += cbRowH;
+            if (r.size() == 1) {
+                const auto& it = r[0];
+                float lw = it.label.empty() ? 0.0f : MeasureTextWidth(it.label, fmtOsdBold_);
+                float vw = MeasureTextWidth(it.value, fmtOsdBold_);
+                float uw = it.unit.empty() ? 0.0f : (2.5f * s + MeasureTextWidth(it.unit, fmtOsdUnit_));
+                cbMaxLabelW = std::max(cbMaxLabelW, lw);
+                cbMaxValUnitW = std::max(cbMaxValUnitW, vw + uw);
+            } else {
+                float w = 0.0f;
+                for (size_t i = 0; i < r.size(); ++i) {
+                    if (i > 0) w += 12.0f * s;
+                    if (!r[i].label.empty()) w += MeasureTextWidth(r[i].label, fmtOsdBold_) + 6.0f * s;
+                    w += MeasureTextWidth(r[i].value, fmtOsdBold_);
+                    if (!r[i].unit.empty()) w += 2.5f * s + MeasureTextWidth(r[i].unit, fmtOsdUnit_);
+                }
+                maxInlineW = std::max(maxInlineW, w);
+            }
+        }
+        float singleColW = cbMaxLabelW + (cbMaxLabelW > 0.0f ? 24.0f * s : 0.0f) + cbMaxValUnitW;
+        targetW = padX * 2.0f + std::max(singleColW, maxInlineW);
+        targetH = std::max(36.0f * s, totalH);
+    } else if (effectiveLayout == LayoutStyle::ClassicOsd) {
         size_t maxCols = 0;
         for (const auto& r : osdRows) {
             osdLabelColW = std::max(osdLabelColW, MeasureTextWidth(r.label, fmtOsdBold_) + 14.0f * s);
@@ -1323,7 +1402,89 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
     };
 
     // 5. Render layout
-    if (effectiveLayout == LayoutStyle::ClassicOsd) {
+    if (effectiveLayout == LayoutStyle::CustomBuilder) {
+        bool useShadow = (cfg_.theme == UiTheme::ClassicRtss || cfg_.theme == UiTheme::MinimalStealth || cfg_.bgOpacity < 0.65f);
+        float y = pillRect.top + padY;
+        float contentLeft = pillRect.left + padX;
+        float contentRight = pillRect.right - padX;
+
+        for (const auto& r : customRows) {
+            if (r.front().kind == MetricKind::Spacer) {
+                y += cbSpacerH;
+                continue;
+            }
+            if (r.front().kind == MetricKind::FrametimeGraph) {
+                D2D1_COLOR_F lc = RgbToD2D(r.front().labelColorRgb, 0.96f);
+                DrawClassicFrametimeGraph(snap, D2D1::RectF(contentLeft, y, contentRight, y + cbGraphH), lc, s);
+                y += cbGraphH + 4.0f * s;
+                continue;
+            }
+            if (r.front().kind == MetricKind::CategoryHeader) {
+                const auto& hdr = r.front();
+                float lw = MeasureTextWidth(hdr.label, fmtOsdBold_);
+                DrawTextTabular(hdr.label, fmtOsdBold_, D2D1::RectF(contentLeft, y, contentRight, y + cbRowH),
+                                RgbToD2D(hdr.labelColorRgb, 0.98f), useShadow);
+                if (cfg_.showDividers && contentLeft + lw + 10.0f * s < contentRight) {
+                    solidBrush_->SetColor(RgbToD2D(hdr.labelColorRgb, 0.28f));
+                    d2dCtx_->DrawLine(D2D1::Point2F(contentLeft + lw + 8.0f * s, y + cbRowH * 0.52f),
+                                      D2D1::Point2F(contentRight, y + cbRowH * 0.52f), solidBrush_, 1.0f);
+                }
+                y += cbRowH;
+                continue;
+            }
+
+            if (r.size() == 1) {
+                // Iconic split left-label / right-aligned value + superscript unit (exact uploaded screenshot aesthetic!)
+                const auto& it = r[0];
+                if (!it.label.empty()) {
+                    DrawTextTabular(it.label, fmtOsdBold_,
+                                    D2D1::RectF(contentLeft, y, contentRight - cbMaxValUnitW, y + cbRowH),
+                                    RgbToD2D(it.labelColorRgb, 0.98f), useShadow);
+                }
+                float vw = MeasureTextWidth(it.value, fmtOsdBold_);
+                float uw = it.unit.empty() ? 0.0f : MeasureTextWidth(it.unit, fmtOsdUnit_);
+                float unitW = it.unit.empty() ? 0.0f : (2.5f * s + uw);
+                float valX = contentRight - unitW - vw;
+                D2D1_COLOR_F vc = RgbToD2D(it.valueColorRgb, 0.98f);
+                DrawTextTabular(it.value, fmtOsdBold_, D2D1::RectF(valX, y, valX + vw + 4.0f, y + cbRowH), vc, useShadow);
+                if (!it.unit.empty()) {
+                    float ux = contentRight - uw;
+                    DrawTextTabular(it.unit, fmtOsdUnit_, D2D1::RectF(ux, y + 2.2f * s, ux + uw + 6.0f, y + cbRowH), vc, useShadow);
+                }
+            } else {
+                // Multiple items grouped inline on the same row
+                float x = contentLeft;
+                for (size_t i = 0; i < r.size(); ++i) {
+                    if (i > 0) {
+                        if (cfg_.showDividers) {
+                            solidBrush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+                            d2dCtx_->DrawLine(D2D1::Point2F(x + 6.0f * s, y + 4.0f * s),
+                                              D2D1::Point2F(x + 6.0f * s, y + cbRowH - 4.0f * s), solidBrush_, 0.9f);
+                        }
+                        x += 12.0f * s;
+                    }
+                    const auto& it = r[i];
+                    if (!it.label.empty()) {
+                        float lw = MeasureTextWidth(it.label, fmtOsdBold_);
+                        DrawTextTabular(it.label, fmtOsdBold_, D2D1::RectF(x, y, x + lw + 4.0f, y + cbRowH),
+                                        RgbToD2D(it.labelColorRgb, 0.98f), useShadow);
+                        x += lw + 6.0f * s;
+                    }
+                    float vw = MeasureTextWidth(it.value, fmtOsdBold_);
+                    D2D1_COLOR_F vc = RgbToD2D(it.valueColorRgb, 0.98f);
+                    DrawTextTabular(it.value, fmtOsdBold_, D2D1::RectF(x, y, x + vw + 4.0f, y + cbRowH), vc, useShadow);
+                    x += vw;
+                    if (!it.unit.empty()) {
+                        x += 2.5f * s;
+                        float uw = MeasureTextWidth(it.unit, fmtOsdUnit_);
+                        DrawTextTabular(it.unit, fmtOsdUnit_, D2D1::RectF(x, y + 2.2f * s, x + uw + 6.0f, y + cbRowH), vc, useShadow);
+                        x += uw;
+                    }
+                }
+            }
+            y += cbRowH;
+        }
+    } else if (effectiveLayout == LayoutStyle::ClassicOsd) {
         bool useShadow = (cfg_.theme == UiTheme::ClassicRtss || cfg_.theme == UiTheme::MinimalStealth || cfg_.bgOpacity < 0.55f);
         D2D1_COLOR_F subLblCol = D2D1::ColorF(0.68f * br, 0.74f * br, 0.82f * br, 0.88f);
         float y = pillRect.top + padY;

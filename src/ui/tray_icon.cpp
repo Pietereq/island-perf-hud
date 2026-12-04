@@ -79,6 +79,7 @@ UINT TrayIcon::ShowContextMenu(HWND ownerHwnd, const AppConfig& cfg, const Updat
     std::wstring posTxt = L"Zmien pozycje (" + FormatHotkey(cfg.hkCyclePosition) + L")";
     std::wstring rstTxt = L"Resetuj statystyki 1%/0.1% (" + FormatHotkey(cfg.hkResetStats) + L")";
 
+    AppendMenuW(menu, MF_STRING, CMD_OPEN_BUILDER, L"★ Kreator ukladu HUD (Drag & Drop)...");
     AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, L"Ustawienia i personalizacja... (Alt+F8)");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CMD_TOGGLE_VISIBLE, visTxt.c_str());
@@ -99,6 +100,8 @@ UINT TrayIcon::ShowContextMenu(HWND ownerHwnd, const AppConfig& cfg, const Updat
     AppendMenuW(themeSub, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(themeSub, MF_STRING | ((cfg.theme == UiTheme::ClassicRtss && cfg.layout == LayoutStyle::ClassicOsd) ? MF_CHECKED : 0),
                 CMD_STYLE_RTSS_FULL, L"Pelny styl Classic RTSS (Tabela + Wykres)");
+    AppendMenuW(themeSub, MF_STRING | (cfg.layout == LayoutStyle::CustomBuilder ? MF_CHECKED : 0),
+                CMD_STYLE_HWLIST, L"★ Wlasny Kreator (Lista podzespolow)");
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(themeSub), L"Motyw UI");
 
     if (!IsProcessElevated()) {
