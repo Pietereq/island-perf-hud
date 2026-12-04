@@ -13,13 +13,15 @@ class SettingsWindow {
 public:
     using OnConfigChangedFn = std::function<void(const AppConfig& newCfg, bool hotkeysChanged)>;
     using OnCheckUpdateFn = std::function<void()>;
+    using OnCopyBenchmarkFn = std::function<void()>;
 
     SettingsWindow() = default;
     ~SettingsWindow();
 
     void Open(HINSTANCE hInst, HICON hIcon, const AppConfig& currentCfg,
               const TelemetrySnapshot& hwInfo, OnConfigChangedFn onChange,
-              OnCheckUpdateFn onCheckUpdate = nullptr);
+              OnCheckUpdateFn onCheckUpdate = nullptr,
+              OnCopyBenchmarkFn onCopyBenchmark = nullptr);
     void Close();
     bool IsOpen() const { return hwnd_ != nullptr && IsWindow(hwnd_); }
     void SyncFromConfig(const AppConfig& cfg);
@@ -36,6 +38,7 @@ private:
     void NotifyChanged(bool hotkeysChanged = false);
     void BeginCaptureHotkey(int slot);
     void FinishCaptureHotkey(UINT vk);
+    void DrawOwnerButton(const DRAWITEMSTRUCT* dis);
 
     HWND hwnd_ = nullptr;
     HINSTANCE hInst_ = nullptr;
@@ -50,10 +53,11 @@ private:
     TelemetrySnapshot hwInfo_{};
     OnConfigChangedFn onChange_;
     OnCheckUpdateFn onCheckUpdate_;
+    OnCopyBenchmarkFn onCopyBenchmark_;
     std::wstring updateStatusText_;
 
     int activeTab_ = 0;
-    int capturingSlot_ = -1; // 0..3 when capturing a hotkey
+    int capturingSlot_ = -1;
     bool syncing_ = false;
 
     std::vector<HWND> tabControls_[4];

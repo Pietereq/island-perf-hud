@@ -27,6 +27,6 @@ if (MINGW)
 endif()
 
 target_link_libraries(IslandPerfHud PRIVATE
-    d3d11 dxgi d2d1 dwrite dcomp dwmapi winhttp
+    d3d11 dxgi d2d1 dwrite dcomp dwmapi uxtheme winhttp
     pdh powrprof advapi32 comctl32 comdlg32 shell32 user32 gdi32 ole32 psapi
 )

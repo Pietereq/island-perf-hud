@@ -46,22 +46,30 @@ private:
     std::wstring trackedName_;
     int64_t lastFrameQpc_ = 0;
     int64_t lastAnyFrameQpc_ = 0;
+    int64_t sessionStartQpc_ = 0;
 
-    // Per-PID recent timestamps to smoothly detect active rendering process
-    struct PidStream {
+    struct PidInfo {
         int64_t lastQpc = 0;
         uint32_t recentCount = 0;
+        std::wstring shortName;
+        bool ignored = false;
+        bool resolved = false;
     };
-    std::unordered_map<DWORD, PidStream> pidStreams_;
+    std::unordered_map<DWORD, PidInfo> pidTable_;
 
-    // Frame deltas (ms) for active process
-    std::deque<float> recentWindowMs_;      // last ~1.0s for instant FPS
-    std::deque<float> statsWindowMs_;       // up to 3000 frames for Avg / 1% / 0.1% Low
+    std::deque<float> recentWindowMs_;
+    std::deque<float> statsWindowMs_;
     std::array<float, kFrametimeHistorySize> graphRing_{};
     size_t graphHead_ = 0;
     size_t graphCount_ = 0;
     uint64_t totalFrames_ = 0;
     double totalTimeMs_ = 0.0;
+
+    // Throttled percentile cache (recomputed at most every 300ms — zero 60Hz sorting overhead!)
+    int64_t lastPercentileQpc_ = 0;
+    float cachedFps1Low_ = 0.0f;
+    float cachedFps01Low_ = 0.0f;
+    bool cachedStutter_ = false;
 };
 
 } // namespace hud

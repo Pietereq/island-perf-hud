@@ -68,7 +68,7 @@ $commonFlags = @(
 )
 
 & $cxx @commonFlags @sources $appRes -o $exePath `
-    -ld3d11 -ldxgi -ld2d1 -ldwrite -ldcomp -ldwmapi -lwinhttp `
+    -ld3d11 -ldxgi -ld2d1 -ldwrite -ldcomp -ldwmapi -luxtheme -lwinhttp `
     -lpdh -lpowrprof -ladvapi32 -lcomctl32 -lcomdlg32 -lshell32 -luser32 -lgdi32 -lole32 -lpsapi
 if ($LASTEXITCODE -ne 0) { throw "Kompilacja IslandPerfHud.exe nie powiodla sie ($LASTEXITCODE)" }
 

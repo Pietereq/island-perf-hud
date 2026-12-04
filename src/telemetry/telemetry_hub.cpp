@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 
 namespace hud {
 
@@ -33,6 +34,7 @@ void TelemetryHub::Start(const AppConfig& initialCfg) {
         cfg_ = initialCfg;
     }
 
+    appStartTick_ = GetTickCount64();
     gpu_.Initialize();
     cpu_.Initialize();
     etw_.Start();
@@ -58,13 +60,25 @@ void TelemetryHub::UpdateConfig(const AppConfig& cfg) {
 
 void TelemetryHub::ResetFrameStats() {
     etw_.ResetStats();
+    std::lock_guard<std::mutex> lk(snapMutex_);
+    maxGpuTemp_ = 0.0f;
+    maxCpuTemp_ = 0.0f;
+    sumGpuPower_ = 0.0;
+    cntGpuPower_ = 0;
+    sumCpuPower_ = 0.0;
+    cntCpuPower_ = 0;
+    appStartTick_ = GetTickCount64();
 }
 
 TelemetrySnapshot TelemetryHub::GetSnapshot() {
-    std::lock_guard<std::mutex> lk(snapMutex_);
-    TelemetrySnapshot copy = latest_;
-    // Refresh instant frame stats directly for crisp 60Hz frametime graph updates
+    TelemetrySnapshot copy;
+    {
+        std::lock_guard<std::mutex> lk(snapMutex_);
+        copy = latest_;
+    }
     etw_.FillSnapshot(copy);
+    FillExtras(copy);
+
     AppConfig cfgCopy;
     {
         std::lock_guard<std::mutex> clk(cfgMutex_);
@@ -72,6 +86,55 @@ TelemetrySnapshot TelemetryHub::GetSnapshot() {
     }
     ComputeHealthAndAccent(copy, cfgCopy);
     return copy;
+}
+
+std::wstring TelemetryHub::BuildBenchmarkReport() {
+    auto s = GetSnapshot();
+    wchar_t buf[512] = {};
+    std::wstring appName = s.activeProcess.empty() ? L"Sesja" : s.activeProcess;
+    swprintf(buf, 512,
+             L"[Island Performance HUD] %ls | Avg: %.0f FPS | 1%% Low: %.0f | 0.1%% Low: %.0f | FT: %.1f ms | GPU Max: %.0f°C (Avg %.0fW) | CPU Max: %.0f°C (Avg %.0fW) | %ls + %ls",
+             appName.c_str(), s.avgFps, s.fps1Low, s.fps01Low, s.frametimeMs,
+             s.maxGpuTempC, s.avgGpuPowerW, s.maxCpuTempC, s.avgCpuPowerW,
+             s.gpuName.c_str(), s.cpuName.c_str());
+    return buf;
+}
+
+void TelemetryHub::FillExtras(TelemetrySnapshot& snap) {
+    // Clock HH:MM
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t clkBuf[16] = {};
+    swprintf(clkBuf, 16, L"%02u:%02u", st.wHour, st.wMinute);
+    snap.clockText = clkBuf;
+
+    // Fallback session seconds if no game session active
+    if (snap.sessionSeconds == 0 && appStartTick_ > 0) {
+        snap.sessionSeconds = static_cast<uint32_t>((GetTickCount64() - appStartTick_) / 1000ULL);
+    }
+
+    // Laptop battery auto-detection
+    SYSTEM_POWER_STATUS sps{};
+    if (GetSystemPowerStatus(&sps) && (sps.BatteryFlag & 128) == 0 && sps.BatteryLifePercent <= 100) {
+        snap.hasBattery = true;
+        snap.batteryPct = static_cast<int>(sps.BatteryLifePercent);
+        snap.batteryCharging = (sps.ACLineStatus == 1);
+    } else {
+        snap.hasBattery = false;
+    }
+
+    // GPU vs CPU bottleneck micro-hint during active rendering
+    if (snap.hasFrames && snap.hasGpuUsage) {
+        if (snap.gpuUsagePct >= 94.0f) {
+            snap.bottleneckTag = L"GPU-LIM";
+        } else if (snap.gpuUsagePct < 82.0f && ((snap.hasCpuUsage && snap.cpuUsagePct >= 62.0f) || snap.stutterDetected)) {
+            snap.bottleneckTag = L"CPU-LIM";
+        } else {
+            snap.bottleneckTag.clear();
+        }
+    } else {
+        snap.bottleneckTag.clear();
+    }
 }
 
 void TelemetryHub::WorkerLoop() {
@@ -93,10 +156,20 @@ void TelemetryHub::WorkerLoop() {
             snap.islandSyncRgb = islandRgb;
         }
 
-        ComputeHealthAndAccent(snap, cfgCopy);
-
         {
             std::lock_guard<std::mutex> lk(snapMutex_);
+            if (snap.hasGpuTemp && snap.gpuTempC > maxGpuTemp_) maxGpuTemp_ = snap.gpuTempC;
+            if (snap.hasCpuTemp && snap.cpuTempC > maxCpuTemp_) maxCpuTemp_ = snap.cpuTempC;
+            if (snap.hasGpuPower) { sumGpuPower_ += snap.gpuPowerW; cntGpuPower_++; }
+            if (snap.hasCpuPower) { sumCpuPower_ += snap.cpuPowerW; cntCpuPower_++; }
+
+            snap.maxGpuTempC = maxGpuTemp_;
+            snap.maxCpuTempC = maxCpuTemp_;
+            snap.avgGpuPowerW = cntGpuPower_ > 0 ? static_cast<float>(sumGpuPower_ / cntGpuPower_) : snap.gpuPowerW;
+            snap.avgCpuPowerW = cntCpuPower_ > 0 ? static_cast<float>(sumCpuPower_ / cntCpuPower_) : snap.cpuPowerW;
+
+            FillExtras(snap);
+            ComputeHealthAndAccent(snap, cfgCopy);
             latest_ = snap;
         }
 
@@ -165,7 +238,6 @@ bool TelemetryHub::ReadWindhawkLiveArtColor(uint32_t& outRgb) {
 void TelemetryHub::ComputeHealthAndAccent(TelemetrySnapshot& snap, const AppConfig& cfg) {
     float severity = 0.0f;
 
-    // GPU temperature contribution
     if (snap.hasGpuTemp) {
         float warn = cfg.gpuWarnTemp;
         float crit = std::max(warn + 5.0f, cfg.gpuCritTemp);
@@ -180,7 +252,6 @@ void TelemetryHub::ComputeHealthAndAccent(TelemetrySnapshot& snap, const AppConf
         }
     }
 
-    // CPU temperature contribution
     if (snap.hasCpuTemp) {
         float warn = cfg.cpuWarnTemp;
         float crit = std::max(warn + 5.0f, cfg.cpuCritTemp);
@@ -195,7 +266,6 @@ void TelemetryHub::ComputeHealthAndAccent(TelemetrySnapshot& snap, const AppConf
         }
     }
 
-    // Performance / Stutter contribution
     if (snap.hasFrames) {
         if (snap.stutterDetected) {
             severity = std::max(severity, 0.85f);
@@ -215,7 +285,6 @@ void TelemetryHub::ComputeHealthAndAccent(TelemetrySnapshot& snap, const AppConf
         snap.health = HealthState::Optimal;
     }
 
-    // Compute dynamic accent color: Emerald (#34D399) -> Amber (#FBBF24) -> Coral Red (#FB4C56)
     constexpr uint32_t kColOptimal  = 0x34D399;
     constexpr uint32_t kColWarm     = 0xFBBF24;
     constexpr uint32_t kColCritical = 0xFB4C56;

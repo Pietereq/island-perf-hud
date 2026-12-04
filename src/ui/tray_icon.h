@@ -4,6 +4,7 @@
 #include "../utils/updater.h"
 #include <windows.h>
 #include <shellapi.h>
+#include <string>
 
 namespace hud {
 
@@ -14,6 +15,8 @@ enum TrayCmd : UINT {
     CMD_TOGGLE_MODE,
     CMD_CYCLE_POSITION,
     CMD_RESET_STATS,
+    CMD_COPY_BENCHMARK,
+    CMD_TOGGLE_AUTOHIDE,
     CMD_OPEN_SETTINGS,
     CMD_RESTART_ADMIN,
     CMD_CHECK_UPDATES,
@@ -37,6 +40,7 @@ public:
     bool ReAdd();
     void Destroy();
     void ShowUpdateBalloon(const std::wstring& latestVer);
+    void ShowInfoBalloon(const std::wstring& title, const std::wstring& text);
     UINT ShowContextMenu(HWND ownerHwnd, const AppConfig& cfg, const UpdateInfo& updateInfo);
     HICON GetIcon() const { return icon_; }
 

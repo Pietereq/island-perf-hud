@@ -1,11 +1,8 @@
 #include "overlay_window.h"
-#include "../utils/monitors.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <iomanip>
-#include <sstream>
 
 namespace hud {
 
@@ -31,7 +28,17 @@ std::wstring FmtUint(uint32_t v) {
     return std::to_wstring(v);
 }
 
-constexpr float kGlowPad = 14.0f; // Extra canvas margin around pill for soft outer glow
+std::wstring FmtSession(uint32_t secs) {
+    uint32_t h = secs / 3600;
+    uint32_t m = (secs % 3600) / 60;
+    uint32_t s = secs % 60;
+    wchar_t buf[24] = {};
+    if (h > 0) swprintf(buf, 24, L"%u:%02u", h, m);
+    else swprintf(buf, 24, L"%02u:%02u", m, s);
+    return buf;
+}
+
+constexpr float kGlowPad = 14.0f;
 
 } // namespace
 
@@ -45,17 +52,102 @@ LRESULT CALLBACK OverlayWindow::StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam
     auto* self = reinterpret_cast<OverlayWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
         case WM_NCHITTEST:
-            return (self && !self->clickThrough_) ? HTCLIENT : HTTRANSPARENT;
+            return (self && (!self->clickThrough_ || self->dragging_)) ? HTCLIENT : HTTRANSPARENT;
+
         case WM_RBUTTONUP:
             if (self && self->ownerCtrlHwnd_) {
-                PostMessageW(self->ownerCtrlHwnd_, WM_APP + 102, 0, 0);
+                PostMessageW(self->ownerCtrlHwnd_, WM_PILL_RCLICK, 0, 0);
             }
             return 0;
+
+        case WM_LBUTTONDOWN:
+            if (self && !self->clickThrough_) {
+                self->dragging_ = true;
+                self->dragMoved_ = false;
+                GetCursorPos(&self->dragStartCursor_);
+                RECT rc{};
+                GetWindowRect(hwnd, &rc);
+                self->dragStartWinX_ = rc.left;
+                self->dragStartWinY_ = rc.top;
+                SetCapture(hwnd);
+            }
+            return 0;
+
+        case WM_MOUSEMOVE:
+            if (self && self->dragging_) {
+                POINT cur{};
+                GetCursorPos(&cur);
+                int dx = cur.x - self->dragStartCursor_.x;
+                int dy = cur.y - self->dragStartCursor_.y;
+                if (!self->dragMoved_ && (std::abs(dx) > 4 || std::abs(dy) > 4)) {
+                    self->dragMoved_ = true;
+                }
+                if (self->dragMoved_) {
+                    int nx = self->dragStartWinX_ + dx;
+                    int ny = self->dragStartWinY_ + dy;
+
+                    // Magnetic edge snap to nearest monitor edges (14px threshold)
+                    HMONITOR hMon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO mi{};
+                    mi.cbSize = sizeof(mi);
+                    if (GetMonitorInfoW(hMon, &mi)) {
+                        int pad = static_cast<int>(kGlowPad);
+                        int pillW = static_cast<int>(std::ceil(self->animPillW_));
+                        int pillH = static_cast<int>(std::ceil(self->animPillH_));
+                        int pillX = nx + pad;
+                        int pillY = ny + pad;
+                        constexpr int snap = 14;
+                        constexpr int edgeMargin = 12;
+
+                        if (std::abs(pillX - (mi.rcMonitor.left + edgeMargin)) < snap)
+                            pillX = mi.rcMonitor.left + edgeMargin;
+                        else if (std::abs((pillX + pillW) - (mi.rcMonitor.right - edgeMargin)) < snap)
+                            pillX = mi.rcMonitor.right - edgeMargin - pillW;
+
+                        if (std::abs(pillY - (mi.rcMonitor.top + edgeMargin)) < snap)
+                            pillY = mi.rcMonitor.top + edgeMargin;
+                        else if (std::abs((pillY + pillH) - (mi.rcMonitor.bottom - edgeMargin)) < snap)
+                            pillY = mi.rcMonitor.bottom - edgeMargin - pillH;
+
+                        nx = pillX - pad;
+                        ny = pillY - pad;
+                    }
+
+                    self->cfg_.useCustomPos = true;
+                    self->cfg_.customPosX = nx + static_cast<int>(kGlowPad);
+                    self->cfg_.customPosY = ny + static_cast<int>(kGlowPad);
+                    self->lastWinX_ = nx;
+                    self->lastWinY_ = ny;
+                    SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+            return 0;
+
         case WM_LBUTTONUP:
-            if (self && self->ownerCtrlHwnd_) {
-                PostMessageW(self->ownerCtrlHwnd_, WM_APP + 103, 0, 0);
+            if (self && self->dragging_) {
+                ReleaseCapture();
+                bool moved = self->dragMoved_;
+                self->dragging_ = false;
+                self->dragMoved_ = false;
+                if (moved) {
+                    if (self->ownerCtrlHwnd_) {
+                        PostMessageW(self->ownerCtrlHwnd_, WM_PILL_MOVED,
+                                     static_cast<WPARAM>(self->cfg_.customPosX),
+                                     static_cast<LPARAM>(self->cfg_.customPosY));
+                    }
+                } else if (self->ownerCtrlHwnd_) {
+                    PostMessageW(self->ownerCtrlHwnd_, WM_PILL_LCLICK, 0, 0);
+                }
             }
             return 0;
+
+        case WM_CAPTURECHANGED:
+            if (self) {
+                self->dragging_ = false;
+                self->dragMoved_ = false;
+            }
+            return 0;
+
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
         case WM_ERASEBKGND:
@@ -69,17 +161,16 @@ bool OverlayWindow::Create(HINSTANCE hInst, HWND ownerCtrlHwnd, const AppConfig&
     hInst_ = hInst;
     ownerCtrlHwnd_ = ownerCtrlHwnd;
     cfg_ = cfg;
+    RefreshMonitors();
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = &OverlayWindow::StaticWndProc;
     wc.hInstance = hInst_;
-    wc.hCursor = LoadCursorW(nullptr, IDC_HAND);
+    wc.hCursor = LoadCursorW(nullptr, IDC_SIZEALL);
     wc.lpszClassName = L"IslandPerfHudOverlayClass";
     RegisterClassExW(&wc);
 
-    // WS_EX_NOREDIRECTIONBITMAP + DirectComposition gives crisp premultiplied per-pixel alpha;
-    // WS_EX_LAYERED | WS_EX_TRANSPARENT ensures 100% click-through to games underneath!
     DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT |
                     WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
 
@@ -106,6 +197,10 @@ void OverlayWindow::Destroy() {
     }
 }
 
+void OverlayWindow::RefreshMonitors() {
+    cachedMonitors_ = EnumerateMonitors();
+}
+
 bool OverlayWindow::CreateDeviceResources() {
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1 };
@@ -127,6 +222,10 @@ bool OverlayWindow::CreateDeviceResources() {
 
     if (FAILED(d2dFactory_->CreateDevice(dxgiDevice_, &d2dDevice_))) return false;
     if (FAILED(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &d2dCtx_))) return false;
+
+    // Pre-allocate cached reusable solid brushes (zero per-frame COM allocations!)
+    d2dCtx_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &solidBrush_);
+    d2dCtx_->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.92f), &shadowBrush_);
 
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                    reinterpret_cast<IUnknown**>(&dwriteFactory_)))) return false;
@@ -178,6 +277,9 @@ void OverlayWindow::ReleaseDeviceResources() {
     SafeRelease(fmtMicro_);
     SafeRelease(fmtOsdBold_);
     SafeRelease(fmtOsdUnit_);
+    SafeRelease(fmtOsdSub_);
+    SafeRelease(solidBrush_);
+    SafeRelease(shadowBrush_);
     SafeRelease(tabularTypography_);
     SafeRelease(dwriteFactory_);
     SafeRelease(d2dTarget_);
@@ -201,6 +303,7 @@ bool OverlayWindow::RecreateTextFormats() {
     SafeRelease(fmtMicro_);
     SafeRelease(fmtOsdBold_);
     SafeRelease(fmtOsdUnit_);
+    SafeRelease(fmtOsdSub_);
 
     float s = std::clamp(cfg_.scale, 0.7f, 1.8f);
     DWRITE_FONT_WEIGHT w = static_cast<DWRITE_FONT_WEIGHT>(std::clamp(cfg_.fontWeight, 400, 700));
@@ -209,7 +312,8 @@ bool OverlayWindow::RecreateTextFormats() {
 
     const wchar_t* fam = cfg_.fontFamily.empty() ? L"Segoe UI Variable" : cfg_.fontFamily.c_str();
 
-    auto mk = [&](float sz, DWRITE_FONT_WEIGHT wt, IDWriteTextFormat** out, DWRITE_PARAGRAPH_ALIGNMENT pa = DWRITE_PARAGRAPH_ALIGNMENT_CENTER) {
+    auto mk = [&](float sz, DWRITE_FONT_WEIGHT wt, IDWriteTextFormat** out,
+                  DWRITE_PARAGRAPH_ALIGNMENT pa = DWRITE_PARAGRAPH_ALIGNMENT_CENTER) {
         HRESULT hr = dwriteFactory_->CreateTextFormat(fam, nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
                                                       DWRITE_FONT_STRETCH_NORMAL, sz * s, L"en-us", out);
         if (FAILED(hr)) {
@@ -226,14 +330,15 @@ bool OverlayWindow::RecreateTextFormats() {
     mk(13.0f, w, &fmtValue_);
     mk(9.2f, wLabel, &fmtLabel_);
     mk(9.5f, DWRITE_FONT_WEIGHT_NORMAL, &fmtUnit_);
-    mk(8.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, &fmtMicro_);
-    mk(16.0f, DWRITE_FONT_WEIGHT_BOLD, &fmtOsdBold_);
-    mk(9.2f, DWRITE_FONT_WEIGHT_BOLD, &fmtOsdUnit_, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    mk(8.2f, DWRITE_FONT_WEIGHT_SEMI_BOLD, &fmtMicro_);
+    mk(15.5f, DWRITE_FONT_WEIGHT_BOLD, &fmtOsdBold_);
+    mk(9.0f, DWRITE_FONT_WEIGHT_BOLD, &fmtOsdUnit_, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    mk(8.2f, DWRITE_FONT_WEIGHT_SEMI_BOLD, &fmtOsdSub_, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
 
     lastFontFamily_ = cfg_.fontFamily;
     lastFontWeight_ = cfg_.fontWeight;
     lastScale_ = cfg_.scale;
-    return fmtHero_ && fmtValue_ && fmtLabel_ && fmtUnit_ && fmtMicro_ && fmtOsdBold_ && fmtOsdUnit_;
+    return fmtHero_ && fmtValue_ && fmtLabel_ && fmtUnit_ && fmtMicro_ && fmtOsdBold_ && fmtOsdUnit_ && fmtOsdSub_;
 }
 
 bool OverlayWindow::ResizeSwapChain(UINT width, UINT height) {
@@ -275,20 +380,20 @@ void OverlayWindow::ApplyConfig(const AppConfig& cfg) {
         std::fabs(cfg_.scale - lastScale_) > 0.005f) {
         RecreateTextFormats();
     }
-    SetVisible(cfg_.visible);
+    SetVisible(cfg_.visible && !autoHidden_);
 }
 
 void OverlayWindow::SetVisible(bool visible) {
-    cfg_.visible = visible;
     if (!hwnd_) return;
     ShowWindow(hwnd_, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
 }
 
-D2D1_COLOR_F OverlayWindow::RgbToD2D(uint32_t rgb, float alpha) {
+D2D1_COLOR_F OverlayWindow::RgbToD2D(uint32_t rgb, float alpha, bool applyBrightness) const {
+    float br = applyBrightness ? std::clamp(cfg_.textBrightness, 0.35f, 1.0f) : 1.0f;
     return D2D1::ColorF(
-        static_cast<float>((rgb >> 16) & 0xFF) / 255.0f,
-        static_cast<float>((rgb >> 8) & 0xFF) / 255.0f,
-        static_cast<float>(rgb & 0xFF) / 255.0f,
+        (static_cast<float>((rgb >> 16) & 0xFF) / 255.0f) * br,
+        (static_cast<float>((rgb >> 8) & 0xFF) / 255.0f) * br,
+        (static_cast<float>(rgb & 0xFF) / 255.0f) * br,
         alpha);
 }
 
@@ -296,6 +401,22 @@ uint32_t OverlayWindow::TempColor(float tempC, float warn, float crit) const {
     if (tempC >= crit) return 0xFB4C56;
     if (tempC >= warn) return 0xFBBF24;
     return 0xF1F5F9;
+}
+
+float OverlayWindow::ResolveGraphMaxMs(const TelemetrySnapshot& snap) const {
+    switch (cfg_.frametimeScale) {
+        case FrametimeScale::Max16Ms: return 16.7f;
+        case FrametimeScale::Max33Ms: return 33.4f;
+        case FrametimeScale::Max50Ms: return 50.0f;
+        case FrametimeScale::Auto:
+        default: {
+            float mx = 16.7f;
+            for (size_t i = 0; i < snap.frametimeCount; ++i) {
+                mx = std::max(mx, snap.frametimeHistory[i]);
+            }
+            return std::clamp(mx * 1.15f, 16.7f, 65.0f);
+        }
+    }
 }
 
 float OverlayWindow::MeasureTextWidth(const std::wstring& txt, IDWriteTextFormat* fmt) {
@@ -314,8 +435,8 @@ float OverlayWindow::MeasureTextWidth(const std::wstring& txt, IDWriteTextFormat
 }
 
 void OverlayWindow::DrawTextTabular(const std::wstring& txt, IDWriteTextFormat* fmt,
-                                    const D2D1_RECT_F& rect, ID2D1Brush* brush, bool dropShadow) {
-    if (txt.empty() || !dwriteFactory_ || !fmt || !d2dCtx_) return;
+                                    const D2D1_RECT_F& rect, const D2D1_COLOR_F& color, bool dropShadow) {
+    if (txt.empty() || !dwriteFactory_ || !fmt || !d2dCtx_ || !solidBrush_) return;
     IDWriteTextLayout* layout = nullptr;
     float w = std::max(1.0f, rect.right - rect.left);
     float h = std::max(1.0f, rect.bottom - rect.top);
@@ -323,15 +444,12 @@ void OverlayWindow::DrawTextTabular(const std::wstring& txt, IDWriteTextFormat* 
         if (tabularTypography_) {
             layout->SetTypography(tabularTypography_, {0, static_cast<UINT32>(txt.size())});
         }
-        if (dropShadow) {
-            ID2D1SolidColorBrush* sh = nullptr;
-            if (SUCCEEDED(d2dCtx_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.92f), &sh)) && sh) {
-                d2dCtx_->DrawTextLayout(D2D1::Point2F(rect.left + 1.3f, rect.top + 1.3f), layout, sh, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-                d2dCtx_->DrawTextLayout(D2D1::Point2F(rect.left - 0.6f, rect.top + 0.6f), layout, sh, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-                sh->Release();
-            }
+        if (dropShadow && shadowBrush_) {
+            d2dCtx_->DrawTextLayout(D2D1::Point2F(rect.left + 1.25f, rect.top + 1.25f), layout, shadowBrush_, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            d2dCtx_->DrawTextLayout(D2D1::Point2F(rect.left - 0.55f, rect.top + 0.55f), layout, shadowBrush_, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         }
-        d2dCtx_->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout, brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        solidBrush_->SetColor(color);
+        d2dCtx_->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout, solidBrush_, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         layout->Release();
     }
 }
@@ -340,65 +458,62 @@ OverlayWindow::ThemePalette OverlayWindow::BuildPalette(const D2D1_COLOR_F& acce
     ThemePalette p{};
     float op = std::clamp(cfg_.bgOpacity, 0.0f, 1.0f);
     float bi = std::clamp(cfg_.borderIntensity, 0.0f, 1.0f);
+    float br = std::clamp(cfg_.textBrightness, 0.35f, 1.0f);
 
-    p.textPrimary = D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.98f);
-    p.textLabel   = D2D1::ColorF(0.60f, 0.66f, 0.74f, 0.90f);
-    p.textUnit    = D2D1::ColorF(0.55f, 0.62f, 0.70f, 0.85f);
-    p.divider     = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f);
+    p.textPrimary = D2D1::ColorF(0.96f * br, 0.98f * br, 1.0f * br, 0.98f);
+    p.textLabel   = D2D1::ColorF(0.60f * br, 0.66f * br, 0.74f * br, 0.90f);
+    p.textUnit    = D2D1::ColorF(0.55f * br, 0.62f * br, 0.70f * br, 0.85f);
+    p.divider     = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.11f);
     p.drawBg      = (op > 0.02f);
 
     switch (cfg_.theme) {
         case UiTheme::FrostedGlass:
-            p.bgTop      = D2D1::ColorF(0.14f, 0.17f, 0.23f, op * 0.90f);
-            p.bgBottom   = D2D1::ColorF(0.08f, 0.10f, 0.15f, op * 0.94f);
-            p.borderColor = D2D1::ColorF(
-                0.55f + accent.r * 0.45f,
-                0.58f + accent.g * 0.42f,
-                0.65f + accent.b * 0.35f,
-                0.42f * bi);
-            p.topSheen   = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f);
+            p.bgTop       = D2D1::ColorF(0.14f, 0.17f, 0.23f, op * 0.90f);
+            p.bgBottom    = D2D1::ColorF(0.08f, 0.10f, 0.15f, op * 0.94f);
+            p.borderColor = D2D1::ColorF(0.55f + accent.r * 0.45f, 0.58f + accent.g * 0.42f, 0.65f + accent.b * 0.35f, 0.42f * bi);
+            p.topSheen    = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f);
             p.borderWidth = 1.15f;
-            p.glowAlpha  = 0.16f;
+            p.glowAlpha   = 0.16f;
             break;
 
         case UiTheme::CyberNeon:
-            p.bgTop      = D2D1::ColorF(0.02f, 0.025f, 0.04f, op * 0.96f);
-            p.bgBottom   = D2D1::ColorF(0.01f, 0.015f, 0.025f, op * 0.98f);
+            p.bgTop       = D2D1::ColorF(0.02f, 0.025f, 0.04f, op * 0.96f);
+            p.bgBottom    = D2D1::ColorF(0.01f, 0.015f, 0.025f, op * 0.98f);
             p.borderColor = D2D1::ColorF(accent.r, accent.g, accent.b, 0.90f * bi);
-            p.topSheen   = D2D1::ColorF(accent.r, accent.g, accent.b, 0.18f);
-            p.textLabel  = D2D1::ColorF(accent.r * 0.8f + 0.2f, accent.g * 0.8f + 0.2f, accent.b * 0.8f + 0.2f, 0.85f);
+            p.topSheen    = D2D1::ColorF(accent.r, accent.g, accent.b, 0.18f);
+            p.textLabel   = D2D1::ColorF((accent.r * 0.8f + 0.2f) * br, (accent.g * 0.8f + 0.2f) * br, (accent.b * 0.8f + 0.2f) * br, 0.85f);
             p.borderWidth = 1.5f;
-            p.glowAlpha  = 0.36f;
+            p.glowAlpha   = 0.36f;
             break;
 
         case UiTheme::MinimalStealth:
-            p.bgTop      = D2D1::ColorF(0.03f, 0.04f, 0.06f, op * 0.38f);
-            p.bgBottom   = D2D1::ColorF(0.02f, 0.03f, 0.04f, op * 0.42f);
+            p.bgTop       = D2D1::ColorF(0.03f, 0.04f, 0.06f, op * 0.38f);
+            p.bgBottom    = D2D1::ColorF(0.02f, 0.03f, 0.04f, op * 0.42f);
             p.borderColor = D2D1::ColorF(accent.r, accent.g, accent.b, 0.18f * bi);
-            p.topSheen   = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f);
+            p.topSheen    = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f);
             p.borderWidth = 0.8f;
-            p.glowAlpha  = 0.04f;
+            p.glowAlpha   = 0.04f;
             break;
 
         case UiTheme::ClassicRtss:
-            p.bgTop      = D2D1::ColorF(0.02f, 0.02f, 0.03f, op * 0.34f);
-            p.bgBottom   = D2D1::ColorF(0.01f, 0.01f, 0.02f, op * 0.38f);
-            p.borderColor = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
-            p.topSheen   = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f);
-            p.borderWidth = 0.0f;
-            p.glowAlpha  = 0.0f;
-            p.drawBg     = (op > 0.08f);
+            p.bgTop       = D2D1::ColorF(0.02f, 0.025f, 0.035f, op * 0.55f);
+            p.bgBottom    = D2D1::ColorF(0.01f, 0.015f, 0.022f, op * 0.62f);
+            p.borderColor = D2D1::ColorF(1.0f, 1.0f, 1.0f, op > 0.15f ? 0.10f * bi : 0.0f);
+            p.topSheen    = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f);
+            p.borderWidth = 1.0f;
+            p.glowAlpha   = 0.0f;
+            p.drawBg      = (op > 0.06f);
             break;
 
         case UiTheme::IslandSync:
         case UiTheme::DynamicOled:
         default:
-            p.bgTop      = D2D1::ColorF(0.065f, 0.075f, 0.10f, op * 0.95f);
-            p.bgBottom   = D2D1::ColorF(0.03f, 0.035f, 0.05f, op * 0.97f);
+            p.bgTop       = D2D1::ColorF(0.065f, 0.075f, 0.10f, op * 0.95f);
+            p.bgBottom    = D2D1::ColorF(0.03f, 0.035f, 0.05f, op * 0.97f);
             p.borderColor = D2D1::ColorF(accent.r, accent.g, accent.b, 0.55f * bi);
-            p.topSheen   = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f);
+            p.topSheen    = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f);
             p.borderWidth = 1.15f;
-            p.glowAlpha  = 0.22f;
+            p.glowAlpha   = 0.22f;
             break;
     }
 
@@ -417,185 +532,101 @@ void OverlayWindow::BuildChips(const TelemetrySnapshot& snap,
     bool mini = (cfg_.viewMode == ViewMode::Mini);
     showGraph = (!mini && m.showFrametimeGraph);
 
-    auto unitStr = [&](const wchar_t* u) -> std::wstring {
-        return cfg_.showUnits ? std::wstring(u) : L"";
-    };
-    auto lblStr = [&](const wchar_t* l) -> std::wstring {
-        return cfg_.showLabels ? std::wstring(l) : L"";
-    };
+    auto unitStr = [&](const wchar_t* u) -> std::wstring { return cfg_.showUnits ? std::wstring(u) : L""; };
+    auto lblStr = [&](const wchar_t* l) -> std::wstring { return cfg_.showLabels ? std::wstring(l) : L""; };
 
     if (mini) {
-        // Sleek Dynamic Island Mini Pill: FPS + GPU Temp + CPU Temp (+ Usage if enabled & no temp)
         if (m.showFps) {
-            MetricChip c;
-            c.label = lblStr(L"FPS");
-            c.value = snap.hasFrames ? FmtFloat(snap.fps, 0) : L"--";
-            c.isHero = true;
-            c.valueColorRgb = snap.hasFrames ? snap.dynamicAccentRgb : 0x94A3B8;
-            row1.push_back(c);
+            row1.push_back({lblStr(L"FPS"), snap.hasFrames ? FmtFloat(snap.fps, 0) : L"--", L"",
+                            snap.hasFrames ? snap.dynamicAccentRgb : 0x94A3B8, true, false});
         }
         if (m.showFrametime) {
-            MetricChip c;
-            c.label = lblStr(L"FT");
-            c.value = snap.hasFrames ? FmtFloat(snap.frametimeMs, 1) : L"--";
-            c.unit = unitStr(L"ms");
-            row1.push_back(c);
+            row1.push_back({lblStr(L"FT"), snap.hasFrames ? FmtFloat(snap.frametimeMs, 1) : L"--", unitStr(L"ms"), 0xF8FAFC, false, false});
         }
         if (m.showGpuTemp && snap.hasGpuTemp) {
-            MetricChip c;
-            c.label = lblStr(L"GPU");
-            c.value = FmtFloat(snap.gpuTempC, 0);
-            c.unit = unitStr(L"°C");
-            c.valueColorRgb = TempColor(snap.gpuTempC, cfg_.gpuWarnTemp, cfg_.gpuCritTemp);
-            c.startNewGroup = true;
-            row1.push_back(c);
+            row1.push_back({lblStr(L"GPU"), FmtFloat(snap.gpuTempC, 0), unitStr(L"°C"),
+                            TempColor(snap.gpuTempC, cfg_.gpuWarnTemp, cfg_.gpuCritTemp), false, true});
         } else if (m.showGpuUsage && snap.hasGpuUsage) {
-            MetricChip c;
-            c.label = lblStr(L"GPU");
-            c.value = FmtFloat(snap.gpuUsagePct, 0);
-            c.unit = unitStr(L"%");
-            c.startNewGroup = true;
-            row1.push_back(c);
+            row1.push_back({lblStr(L"GPU"), FmtFloat(snap.gpuUsagePct, 0), unitStr(L"%"), 0xF8FAFC, false, true});
         }
         if (m.showCpuTemp && snap.hasCpuTemp) {
-            MetricChip c;
-            c.label = lblStr(L"CPU");
-            c.value = FmtFloat(snap.cpuTempC, 0);
-            c.unit = unitStr(L"°C");
-            c.valueColorRgb = TempColor(snap.cpuTempC, cfg_.cpuWarnTemp, cfg_.cpuCritTemp);
-            c.startNewGroup = true;
-            row1.push_back(c);
+            row1.push_back({lblStr(L"CPU"), FmtFloat(snap.cpuTempC, 0), unitStr(L"°C"),
+                            TempColor(snap.cpuTempC, cfg_.cpuWarnTemp, cfg_.cpuCritTemp), false, true});
         } else if (m.showCpuUsage && snap.hasCpuUsage) {
-            MetricChip c;
-            c.label = lblStr(L"CPU");
-            c.value = FmtFloat(snap.cpuUsagePct, 0);
-            c.unit = unitStr(L"%");
-            c.startNewGroup = true;
-            row1.push_back(c);
+            row1.push_back({lblStr(L"CPU"), FmtFloat(snap.cpuUsagePct, 0), unitStr(L"%"), 0xF8FAFC, false, true});
         }
-        if (row1.empty()) {
-            MetricChip c;
-            c.label = L"HUD";
-            c.value = L"ON";
-            row1.push_back(c);
+        if (m.showClock && !snap.clockText.empty()) {
+            row1.push_back({L"", snap.clockText, L"", 0xCBD5E1, false, true});
         }
+        if (row1.empty()) row1.push_back({L"HUD", L"ON", L"", 0x34D399, false, false});
         return;
     }
 
-    // --- Extended Mode: Row 1 = Frame Performance, Row 2 = Hardware Telemetry ---
-    // (In SingleRow layout, renderer merges row2 into row1 seamlessly!)
+    // Extended Row 1: Frame performance + extras
     if (m.showProcessName && !snap.activeProcess.empty()) {
-        MetricChip c;
-        c.label = lblStr(L"APP");
-        c.value = snap.activeProcess.size() > 14 ? (snap.activeProcess.substr(0, 13) + L"…") : snap.activeProcess;
-        c.valueColorRgb = 0xCBD5E1;
-        row1.push_back(c);
+        std::wstring pn = snap.activeProcess.size() > 14 ? (snap.activeProcess.substr(0, 13) + L"…") : snap.activeProcess;
+        row1.push_back({lblStr(L"APP"), pn, L"", 0xCBD5E1, false, false});
     }
     if (m.showFps) {
-        MetricChip c;
-        c.label = lblStr(L"FPS");
-        c.value = snap.hasFrames ? FmtFloat(snap.fps, 0) : L"--";
-        c.isHero = true;
-        c.valueColorRgb = snap.hasFrames ? snap.dynamicAccentRgb : 0x94A3B8;
-        row1.push_back(c);
+        row1.push_back({lblStr(L"FPS"), snap.hasFrames ? FmtFloat(snap.fps, 0) : L"--", L"",
+                        snap.hasFrames ? snap.dynamicAccentRgb : 0x94A3B8, true, false});
     }
     if (m.showAvgFps) {
-        MetricChip c;
-        c.label = lblStr(L"AVG");
-        c.value = snap.hasFrames ? FmtFloat(snap.avgFps, 0) : L"--";
-        row1.push_back(c);
+        row1.push_back({lblStr(L"AVG"), snap.hasFrames ? FmtFloat(snap.avgFps, 0) : L"--", L"", 0xF8FAFC, false, false});
     }
     if (m.showFps1Low) {
-        MetricChip c;
-        c.label = lblStr(L"1%");
-        c.value = snap.hasFrames ? FmtFloat(snap.fps1Low, 0) : L"--";
-        c.valueColorRgb = (snap.hasFrames && snap.fps1Low < cfg_.fpsWarnThreshold * 0.75f) ? 0xFBBF24 : 0xE2E8F0;
-        row1.push_back(c);
+        row1.push_back({lblStr(L"1%"), snap.hasFrames ? FmtFloat(snap.fps1Low, 0) : L"--", L"",
+                        (snap.hasFrames && snap.fps1Low < cfg_.fpsWarnThreshold * 0.75f) ? 0xFBBF24u : 0xE2E8F0u, false, false});
     }
     if (m.showFps01Low) {
-        MetricChip c;
-        c.label = lblStr(L"0.1%");
-        c.value = snap.hasFrames ? FmtFloat(snap.fps01Low, 0) : L"--";
-        c.valueColorRgb = (snap.hasFrames && snap.fps01Low < cfg_.fpsWarnThreshold * 0.55f) ? 0xFB4C56 : 0xCBD5E1;
-        row1.push_back(c);
+        row1.push_back({lblStr(L"0.1%"), snap.hasFrames ? FmtFloat(snap.fps01Low, 0) : L"--", L"",
+                        (snap.hasFrames && snap.fps01Low < cfg_.fpsWarnThreshold * 0.55f) ? 0xFB4C56u : 0xCBD5E1u, false, false});
     }
     if (m.showFrametime) {
-        MetricChip c;
-        c.label = lblStr(L"FT");
-        c.value = snap.hasFrames ? FmtFloat(snap.frametimeMs, 1) : L"--";
-        c.unit = unitStr(L"ms");
-        row1.push_back(c);
+        row1.push_back({lblStr(L"FT"), snap.hasFrames ? FmtFloat(snap.frametimeMs, 1) : L"--", unitStr(L"ms"), 0xF8FAFC, false, false});
+    }
+    if (m.showBottleneck && !snap.bottleneckTag.empty()) {
+        uint32_t bc = (snap.bottleneckTag == L"GPU-LIM") ? 0xFBBF24 : 0x38BDF8;
+        row1.push_back({L"", snap.bottleneckTag, L"", bc, false, true});
+    }
+    if (m.showSessionTime) {
+        row1.push_back({lblStr(L"SES"), FmtSession(snap.sessionSeconds), L"", 0xCBD5E1, false, true});
+    }
+    if (m.showClock && !snap.clockText.empty()) {
+        row1.push_back({L"", snap.clockText, L"", 0x94A3B8, false, true});
     }
 
-    // GPU Group
+    // Extended Row 2: Hardware telemetry
     bool firstGpu = true;
     auto pushGpu = [&](const wchar_t* lbl, const std::wstring& val, const wchar_t* u, uint32_t col = 0xF8FAFC) {
-        MetricChip c;
-        c.label = firstGpu ? lblStr(L"GPU") : lblStr(lbl);
-        c.value = val;
-        c.unit = unitStr(u);
-        c.valueColorRgb = col;
-        c.startNewGroup = firstGpu;
+        row2.push_back({firstGpu ? lblStr(L"GPU") : lblStr(lbl), val, unitStr(u), col, false, firstGpu});
         firstGpu = false;
-        row2.push_back(c);
     };
+    if (m.showGpuTemp && snap.hasGpuTemp) pushGpu(L"TEMP", FmtFloat(snap.gpuTempC, 0), L"°C", TempColor(snap.gpuTempC, cfg_.gpuWarnTemp, cfg_.gpuCritTemp));
+    if (m.showGpuHotspot && snap.hasGpuHotspot) pushGpu(L"HOT", FmtFloat(snap.gpuHotspotC, 0), L"°C", TempColor(snap.gpuHotspotC, cfg_.gpuWarnTemp + 12.0f, cfg_.gpuCritTemp + 14.0f));
+    if (m.showGpuUsage && snap.hasGpuUsage) pushGpu(L"USE", FmtFloat(snap.gpuUsagePct, 0), L"%");
+    if (m.showGpuClock && snap.hasGpuClock) pushGpu(L"CLK", FmtUint(snap.gpuClockMhz), L"MHz");
+    if (m.showGpuPower && snap.hasGpuPower) pushGpu(L"PWR", FmtFloat(snap.gpuPowerW, 0), L"W");
+    if (m.showGpuVram && snap.hasGpuVram) pushGpu(L"VRAM", FmtFloat(snap.gpuVramUsedGb, 1), L"GB");
+    if (m.showGpuFan && snap.hasGpuFan) pushGpu(L"FAN", FmtUint(snap.gpuFanPct), L"%");
 
-    if (m.showGpuTemp && snap.hasGpuTemp) {
-        pushGpu(L"TEMP", FmtFloat(snap.gpuTempC, 0), L"°C", TempColor(snap.gpuTempC, cfg_.gpuWarnTemp, cfg_.gpuCritTemp));
-    }
-    if (m.showGpuHotspot && snap.hasGpuHotspot) {
-        pushGpu(L"HOT", FmtFloat(snap.gpuHotspotC, 0), L"°C", TempColor(snap.gpuHotspotC, cfg_.gpuWarnTemp + 12.0f, cfg_.gpuCritTemp + 14.0f));
-    }
-    if (m.showGpuUsage && snap.hasGpuUsage) {
-        pushGpu(L"USE", FmtFloat(snap.gpuUsagePct, 0), L"%");
-    }
-    if (m.showGpuClock && snap.hasGpuClock) {
-        pushGpu(L"CLK", FmtUint(snap.gpuClockMhz), L"MHz");
-    }
-    if (m.showGpuPower && snap.hasGpuPower) {
-        pushGpu(L"PWR", FmtFloat(snap.gpuPowerW, 0), L"W");
-    }
-    if (m.showGpuVram && snap.hasGpuVram) {
-        pushGpu(L"VRAM", FmtFloat(snap.gpuVramUsedGb, 1), L"GB");
-    }
-    if (m.showGpuFan && snap.hasGpuFan) {
-        pushGpu(L"FAN", FmtUint(snap.gpuFanPct), L"%");
-    }
-
-    // CPU Group
     bool firstCpu = true;
     auto pushCpu = [&](const wchar_t* lbl, const std::wstring& val, const wchar_t* u, uint32_t col = 0xF8FAFC) {
-        MetricChip c;
-        c.label = firstCpu ? lblStr(L"CPU") : lblStr(lbl);
-        c.value = val;
-        c.unit = unitStr(u);
-        c.valueColorRgb = col;
-        c.startNewGroup = firstCpu;
+        row2.push_back({firstCpu ? lblStr(L"CPU") : lblStr(lbl), val, unitStr(u), col, false, firstCpu});
         firstCpu = false;
-        row2.push_back(c);
     };
+    if (m.showCpuTemp && snap.hasCpuTemp) pushCpu(L"TEMP", FmtFloat(snap.cpuTempC, 0), L"°C", TempColor(snap.cpuTempC, cfg_.cpuWarnTemp, cfg_.cpuCritTemp));
+    if (m.showCpuUsage && snap.hasCpuUsage) pushCpu(L"USE", FmtFloat(snap.cpuUsagePct, 0), L"%");
+    if (m.showCpuClock && snap.hasCpuClock) pushCpu(L"CLK", FmtUint(snap.cpuClockMhz), L"MHz");
+    if (m.showCpuPower && snap.hasCpuPower) pushCpu(L"PWR", FmtFloat(snap.cpuPowerW, 0), L"W");
 
-    if (m.showCpuTemp && snap.hasCpuTemp) {
-        pushCpu(L"TEMP", FmtFloat(snap.cpuTempC, 0), L"°C", TempColor(snap.cpuTempC, cfg_.cpuWarnTemp, cfg_.cpuCritTemp));
-    }
-    if (m.showCpuUsage && snap.hasCpuUsage) {
-        pushCpu(L"USE", FmtFloat(snap.cpuUsagePct, 0), L"%");
-    }
-    if (m.showCpuClock && snap.hasCpuClock) {
-        pushCpu(L"CLK", FmtUint(snap.cpuClockMhz), L"MHz");
-    }
-    if (m.showCpuPower && snap.hasCpuPower) {
-        pushCpu(L"PWR", FmtFloat(snap.cpuPowerW, 0), L"W");
-    }
-
-    // System RAM Group
     if (m.showRam && snap.ramTotalGb > 0.1f) {
-        MetricChip c;
-        c.label = lblStr(L"RAM");
-        c.value = FmtFloat(snap.ramUsedGb, 1);
-        c.unit = unitStr(L"GB");
-        c.startNewGroup = true;
-        row2.push_back(c);
+        row2.push_back({lblStr(L"RAM"), FmtFloat(snap.ramUsedGb, 1), unitStr(L"GB"), 0xF8FAFC, false, true});
+    }
+    if (m.showBattery && snap.hasBattery) {
+        std::wstring bv = (snap.batteryCharging ? L"+" : L"") + std::to_wstring(snap.batteryPct);
+        uint32_t bc = (snap.batteryPct <= 20 && !snap.batteryCharging) ? 0xFB4C56 : 0x6EE7B7;
+        row2.push_back({lblStr(L"BAT"), bv, unitStr(L"%"), bc, false, true});
     }
 
     if (row1.empty() && !row2.empty()) {
@@ -616,6 +647,7 @@ void OverlayWindow::BuildClassicOsdRows(const TelemetrySnapshot& snap,
     uint32_t colGpuLbl = rtssColors ? 0x26B04A : 0x34D399;
     uint32_t colCpuLbl = rtssColors ? 0x1E90E8 : 0x38BDF8;
     uint32_t colFpsLbl = rtssColors ? 0xD69090 : snap.dynamicAccentRgb;
+    uint32_t colSysLbl = rtssColors ? 0x94A3B8 : 0x94A3B8;
     uint32_t colVal    = rtssColors ? 0xF5841A : 0xF1F5F9;
     uint32_t colFpsVal = 0xFFFFFF;
 
@@ -625,30 +657,30 @@ void OverlayWindow::BuildClassicOsdRows(const TelemetrySnapshot& snap,
         return (t >= c) ? 0xFF4D4D : colVal;
     };
 
-    // Row 1: GPU
+    // Row 1: GPU (explicit micro-caption on EVERY cell so nothing is ever ambiguous!)
     {
         OsdRow r;
         r.label = L"GPU";
         r.labelColorRgb = colGpuLbl;
         if (m.showGpuTemp && snap.hasGpuTemp)
-            r.cells.push_back({FmtFloat(snap.gpuTempC, 0), u(L"°C"), tempCol(snap.gpuTempC, cfg_.gpuWarnTemp, cfg_.gpuCritTemp)});
+            r.cells.push_back({L"TEMP", FmtFloat(snap.gpuTempC, 0), u(L"°C"), tempCol(snap.gpuTempC, cfg_.gpuWarnTemp, cfg_.gpuCritTemp)});
         if (!mini && m.showGpuUsage && snap.hasGpuUsage)
-            r.cells.push_back({FmtFloat(snap.gpuUsagePct, 0), u(L"%"), colVal});
+            r.cells.push_back({L"USE", FmtFloat(snap.gpuUsagePct, 0), u(L"%"), colVal});
         if (!mini && m.showGpuClock && snap.hasGpuClock)
-            r.cells.push_back({FmtUint(snap.gpuClockMhz), u(L"MHz"), colVal});
+            r.cells.push_back({L"CLOCK", FmtUint(snap.gpuClockMhz), u(L"MHz"), colVal});
         if (!mini && m.showGpuPower && snap.hasGpuPower)
-            r.cells.push_back({FmtFloat(snap.gpuPowerW, 1), u(L"W"), colVal});
+            r.cells.push_back({L"POWER", FmtFloat(snap.gpuPowerW, 1), u(L"W"), colVal});
         if (!mini && m.showGpuFan && snap.hasGpuFan)
-            r.cells.push_back({FmtUint(snap.gpuFanPct), u(L"%"), colVal});
+            r.cells.push_back({L"FAN", FmtUint(snap.gpuFanPct), u(L"%"), colVal});
         if (!r.cells.empty()) rows.push_back(std::move(r));
     }
 
-    // Row 2: GPU Hotspot (optional)
+    // Row 2: GPU Hotspot
     if (!mini && m.showGpuHotspot && snap.hasGpuHotspot) {
         OsdRow r;
         r.label = L"HOT";
         r.labelColorRgb = colGpuLbl;
-        r.cells.push_back({FmtFloat(snap.gpuHotspotC, 0), u(L"°C"), tempCol(snap.gpuHotspotC, cfg_.gpuWarnTemp + 12.0f, cfg_.gpuCritTemp + 14.0f)});
+        r.cells.push_back({L"HOTSPOT", FmtFloat(snap.gpuHotspotC, 0), u(L"°C"), tempCol(snap.gpuHotspotC, cfg_.gpuWarnTemp + 12.0f, cfg_.gpuCritTemp + 14.0f)});
         rows.push_back(std::move(r));
     }
 
@@ -658,9 +690,9 @@ void OverlayWindow::BuildClassicOsdRows(const TelemetrySnapshot& snap,
         r.label = L"MEM";
         r.labelColorRgb = colGpuLbl;
         uint32_t vramMb = static_cast<uint32_t>(std::lround(snap.gpuVramUsedGb * 1024.0f));
-        r.cells.push_back({FmtUint(vramMb), u(L"MB"), colVal});
+        r.cells.push_back({L"VRAM", FmtUint(vramMb), u(L"MB"), colVal});
         if (snap.hasGpuMemClock) {
-            r.cells.push_back({FmtUint(snap.gpuMemClockMhz), u(L"MHz"), colVal});
+            r.cells.push_back({L"MCLK", FmtUint(snap.gpuMemClockMhz), u(L"MHz"), colVal});
         }
         rows.push_back(std::move(r));
     }
@@ -671,13 +703,13 @@ void OverlayWindow::BuildClassicOsdRows(const TelemetrySnapshot& snap,
         r.label = L"CPU";
         r.labelColorRgb = colCpuLbl;
         if (m.showCpuTemp && snap.hasCpuTemp)
-            r.cells.push_back({FmtFloat(snap.cpuTempC, 0), u(L"°C"), tempCol(snap.cpuTempC, cfg_.cpuWarnTemp, cfg_.cpuCritTemp)});
+            r.cells.push_back({L"TEMP", FmtFloat(snap.cpuTempC, 0), u(L"°C"), tempCol(snap.cpuTempC, cfg_.cpuWarnTemp, cfg_.cpuCritTemp)});
         if (!mini && m.showCpuUsage && snap.hasCpuUsage)
-            r.cells.push_back({FmtFloat(snap.cpuUsagePct, 0), u(L"%"), colVal});
+            r.cells.push_back({L"USE", FmtFloat(snap.cpuUsagePct, 0), u(L"%"), colVal});
         if (!mini && m.showCpuClock && snap.hasCpuClock)
-            r.cells.push_back({FmtUint(snap.cpuClockMhz), u(L"MHz"), colVal});
+            r.cells.push_back({L"CLOCK", FmtUint(snap.cpuClockMhz), u(L"MHz"), colVal});
         if (!mini && m.showCpuPower && snap.hasCpuPower)
-            r.cells.push_back({FmtFloat(snap.cpuPowerW, 1), u(L"W"), colVal});
+            r.cells.push_back({L"POWER", FmtFloat(snap.cpuPowerW, 1), u(L"W"), colVal});
         if (!r.cells.empty()) rows.push_back(std::move(r));
     }
 
@@ -687,11 +719,11 @@ void OverlayWindow::BuildClassicOsdRows(const TelemetrySnapshot& snap,
         r.label = L"RAM";
         r.labelColorRgb = colCpuLbl;
         uint32_t ramMb = static_cast<uint32_t>(std::lround(snap.ramUsedGb * 1024.0f));
-        r.cells.push_back({FmtUint(ramMb), u(L"MB"), colVal});
+        r.cells.push_back({L"USED", FmtUint(ramMb), u(L"MB"), colVal});
         rows.push_back(std::move(r));
     }
 
-    // Row 6: DXGI / FPS + Frametime + 1%/0.1% Low
+    // Row 6: DXGI / FPS + Frametime + Avg / 1% / 0.1%
     {
         OsdRow r;
         if (m.showProcessName && !snap.activeProcess.empty()) {
@@ -702,17 +734,128 @@ void OverlayWindow::BuildClassicOsdRows(const TelemetrySnapshot& snap,
         }
         r.labelColorRgb = colFpsLbl;
         if (m.showFps)
-            r.cells.push_back({snap.hasFrames ? FmtFloat(snap.fps, 0) : L"--", u(L"FPS"), colFpsVal});
+            r.cells.push_back({L"FPS", snap.hasFrames ? FmtFloat(snap.fps, 0) : L"--", u(L"FPS"), colFpsVal});
         if (m.showFrametime)
-            r.cells.push_back({snap.hasFrames ? FmtFloat(snap.frametimeMs, 1) : L"--", u(L"ms"), colFpsVal});
+            r.cells.push_back({L"FRAME", snap.hasFrames ? FmtFloat(snap.frametimeMs, 1) : L"--", u(L"ms"), colFpsVal});
         if (!mini && m.showAvgFps)
-            r.cells.push_back({snap.hasFrames ? FmtFloat(snap.avgFps, 0) : L"--", u(L"AVG"), 0xE2E8F0});
+            r.cells.push_back({L"AVG", snap.hasFrames ? FmtFloat(snap.avgFps, 0) : L"--", u(L"FPS"), 0xE2E8F0});
         if (!mini && m.showFps1Low)
-            r.cells.push_back({snap.hasFrames ? FmtFloat(snap.fps1Low, 0) : L"--", u(L"1%"), 0xFBBF24});
+            r.cells.push_back({L"1% LOW", snap.hasFrames ? FmtFloat(snap.fps1Low, 0) : L"--", u(L"FPS"), 0xFBBF24});
         if (!mini && m.showFps01Low)
-            r.cells.push_back({snap.hasFrames ? FmtFloat(snap.fps01Low, 0) : L"--", u(L"0.1%"), 0xFB7185});
+            r.cells.push_back({L"0.1% LOW", snap.hasFrames ? FmtFloat(snap.fps01Low, 0) : L"--", u(L"FPS"), 0xFB7185});
         if (!r.cells.empty()) rows.push_back(std::move(r));
     }
+
+    // Optional Row 7: SYS (Clock / Session / Battery / Bottleneck)
+    if (!mini && (m.showClock || m.showSessionTime || (m.showBattery && snap.hasBattery) || (m.showBottleneck && !snap.bottleneckTag.empty()))) {
+        OsdRow r;
+        r.label = L"SYS";
+        r.labelColorRgb = colSysLbl;
+        if (m.showClock && !snap.clockText.empty())
+            r.cells.push_back({L"TIME", snap.clockText, L"", 0xE2E8F0});
+        if (m.showSessionTime)
+            r.cells.push_back({L"SESSION", FmtSession(snap.sessionSeconds), L"", 0xCBD5E1});
+        if (m.showBattery && snap.hasBattery)
+            r.cells.push_back({L"BATTERY", (snap.batteryCharging ? L"+" : L"") + std::to_wstring(snap.batteryPct), u(L"%"), 0x6EE7B7});
+        if (m.showBottleneck && !snap.bottleneckTag.empty())
+            r.cells.push_back({L"LIMIT", snap.bottleneckTag, L"", (snap.bottleneckTag == L"GPU-LIM") ? 0xFBBF24u : 0x38BDF8u});
+        if (!r.cells.empty()) rows.push_back(std::move(r));
+    }
+}
+
+void OverlayWindow::DrawFrametimeGraph(const TelemetrySnapshot& snap,
+                                       const D2D1_RECT_F& rect,
+                                       const D2D1_COLOR_F& accent,
+                                       const ThemePalette& pal) {
+    float w = rect.right - rect.left;
+    float h = rect.bottom - rect.top;
+    if (w < 20.0f || h < 10.0f || !solidBrush_) return;
+
+    solidBrush_->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.24f));
+    d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(rect, 5.0f, 5.0f), solidBrush_);
+
+    float maxFt = ResolveGraphMaxMs(snap);
+    float padX = 3.0f, padY = 3.0f;
+    float usableW = w - padX * 2.0f;
+    float usableH = h - padY * 2.0f;
+
+    // Reference 16.6ms (60 FPS) or 8.3ms (120 FPS) hairline
+    float refMs = (maxFt <= 17.5f) ? 8.33f : 16.67f;
+    float refNorm = std::clamp(refMs / maxFt, 0.05f, 0.95f);
+    float refY = rect.bottom - padY - refNorm * usableH;
+    solidBrush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.11f));
+    d2dCtx_->DrawLine(D2D1::Point2F(rect.left + 3, refY), D2D1::Point2F(rect.right - 3, refY), solidBrush_, 0.75f);
+
+    // Top-right micro max-scale label
+    std::wstring scaleLbl = FmtFloat(maxFt, 0) + L"ms";
+    float slw = MeasureTextWidth(scaleLbl, fmtMicro_);
+    DrawTextTabular(scaleLbl, fmtMicro_,
+                    D2D1::RectF(rect.right - slw - 4.0f, rect.top + 1.0f, rect.right - 2.0f, rect.top + 11.0f),
+                    D2D1::ColorF(0.75f, 0.80f, 0.88f, 0.50f), false);
+
+    if (!snap.hasFrames || snap.frametimeCount < 2) {
+        solidBrush_->SetColor(D2D1::ColorF(accent.r, accent.g, accent.b, 0.35f));
+        float y = rect.bottom - h * 0.35f;
+        d2dCtx_->DrawLine(D2D1::Point2F(rect.left + 4, y), D2D1::Point2F(rect.right - 4, y), solidBrush_, 1.2f);
+        return;
+    }
+
+    ID2D1PathGeometry* lineGeo = nullptr;
+    ID2D1PathGeometry* fillGeo = nullptr;
+    d2dFactory_->CreatePathGeometry(&lineGeo);
+    d2dFactory_->CreatePathGeometry(&fillGeo);
+    if (!lineGeo || !fillGeo) {
+        SafeRelease(lineGeo);
+        SafeRelease(fillGeo);
+        return;
+    }
+
+    ID2D1GeometrySink* lineSink = nullptr;
+    ID2D1GeometrySink* fillSink = nullptr;
+    lineGeo->Open(&lineSink);
+    fillGeo->Open(&fillSink);
+
+    size_t n = snap.frametimeCount;
+    for (size_t i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(std::max<size_t>(1, n - 1));
+        float x = rect.left + padX + t * usableW;
+        float norm = std::clamp(snap.frametimeHistory[i] / maxFt, 0.0f, 1.0f);
+        float y = rect.bottom - padY - norm * usableH;
+        D2D1_POINT_2F pt = D2D1::Point2F(x, y);
+        if (i == 0) {
+            lineSink->BeginFigure(pt, D2D1_FIGURE_BEGIN_HOLLOW);
+            fillSink->BeginFigure(D2D1::Point2F(x, rect.bottom - 1.5f), D2D1_FIGURE_BEGIN_FILLED);
+            fillSink->AddLine(pt);
+        } else {
+            lineSink->AddLine(pt);
+            fillSink->AddLine(pt);
+        }
+        if (i + 1 == n) fillSink->AddLine(D2D1::Point2F(x, rect.bottom - 1.5f));
+    }
+
+    lineSink->EndFigure(D2D1_FIGURE_END_OPEN);
+    fillSink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    lineSink->Close(); fillSink->Close();
+    lineSink->Release(); fillSink->Release();
+
+    D2D1_GRADIENT_STOP stops[2] = { { 0.0f, pal.graphFillTop }, { 1.0f, pal.graphFillBottom } };
+    ID2D1GradientStopCollection* stopColl = nullptr;
+    if (SUCCEEDED(d2dCtx_->CreateGradientStopCollection(stops, 2, &stopColl)) && stopColl) {
+        ID2D1LinearGradientBrush* gradBrush = nullptr;
+        if (SUCCEEDED(d2dCtx_->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(rect.left, rect.top), D2D1::Point2F(rect.left, rect.bottom)),
+                stopColl, &gradBrush)) && gradBrush) {
+            d2dCtx_->FillGeometry(fillGeo, gradBrush);
+            gradBrush->Release();
+        }
+        stopColl->Release();
+    }
+
+    solidBrush_->SetColor(D2D1::ColorF(accent.r, accent.g, accent.b, 0.95f));
+    d2dCtx_->DrawGeometry(lineGeo, solidBrush_, 1.5f);
+
+    lineGeo->Release();
+    fillGeo->Release();
 }
 
 void OverlayWindow::DrawClassicFrametimeGraph(const TelemetrySnapshot& snap,
@@ -721,18 +864,13 @@ void OverlayWindow::DrawClassicFrametimeGraph(const TelemetrySnapshot& snap,
                                               float s) {
     float w = rect.right - rect.left;
     float h = rect.bottom - rect.top;
-    if (w < 60.0f || h < 20.0f) return;
+    if (w < 60.0f || h < 20.0f || !solidBrush_) return;
 
-    ID2D1SolidColorBrush* textBrush = nullptr;
-    d2dCtx_->CreateSolidColorBrush(lineColor, &textBrush);
-
-    // Top-left "Frametime" caption
+    float maxFt = ResolveGraphMaxMs(snap);
     float capH = 13.0f * s;
-    if (textBrush) {
-        DrawTextTabular(L"Frametime", fmtLabel_, D2D1::RectF(rect.left, rect.top, rect.left + 90.0f * s, rect.top + capH), textBrush, true);
-    }
+    std::wstring capTxt = L"Frametime (0-" + FmtFloat(maxFt, 0) + L" ms)";
+    DrawTextTabular(capTxt, fmtLabel_, D2D1::RectF(rect.left, rect.top, rect.left + 170.0f * s, rect.top + capH), lineColor, true);
 
-    // Right-side live frametime readout (e.g., "13.8 ms")
     std::wstring ftTxt = (snap.hasFrames ? FmtFloat(snap.frametimeMs, 1) : L"--") + L" ms";
     float rightTxtW = std::max(46.0f * s, MeasureTextWidth(ftTxt, fmtLabel_) + 6.0f * s);
     float waveRight = rect.right - rightTxtW - 6.0f * s;
@@ -741,28 +879,21 @@ void OverlayWindow::DrawClassicFrametimeGraph(const TelemetrySnapshot& snap,
     float waveW = std::max(20.0f, waveRight - rect.left);
     float waveH = std::max(8.0f, waveBottom - waveTop);
 
-    if (textBrush) {
-        DrawTextTabular(ftTxt, fmtLabel_, D2D1::RectF(waveRight + 6.0f * s, waveTop, rect.right + 4.0f, waveTop + 15.0f * s), textBrush, true);
-    }
+    DrawTextTabular(ftTxt, fmtLabel_, D2D1::RectF(waveRight + 6.0f * s, waveTop, rect.right + 4.0f, waveTop + 15.0f * s), lineColor, true);
 
-    // Crisp waveform line with black drop shadow
-    ID2D1SolidColorBrush* shadowBrush = nullptr;
-    d2dCtx_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.85f), &shadowBrush);
+    // Subtle 16.6ms (60 FPS) or 8.3ms reference hairline
+    float refMs = (maxFt <= 17.5f) ? 8.33f : 16.67f;
+    float refY = waveBottom - std::clamp(refMs / maxFt, 0.05f, 0.95f) * waveH;
+    solidBrush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+    d2dCtx_->DrawLine(D2D1::Point2F(rect.left, refY), D2D1::Point2F(waveRight, refY), solidBrush_, 0.75f);
 
     if (!snap.hasFrames || snap.frametimeCount < 2) {
         float y = waveBottom - waveH * 0.25f;
-        if (shadowBrush) d2dCtx_->DrawLine(D2D1::Point2F(rect.left, y + 1.2f), D2D1::Point2F(waveRight, y + 1.2f), shadowBrush, 1.4f);
-        if (textBrush) d2dCtx_->DrawLine(D2D1::Point2F(rect.left, y), D2D1::Point2F(waveRight, y), textBrush, 1.3f);
-        SafeRelease(shadowBrush);
-        SafeRelease(textBrush);
+        if (shadowBrush_) d2dCtx_->DrawLine(D2D1::Point2F(rect.left, y + 1.2f), D2D1::Point2F(waveRight, y + 1.2f), shadowBrush_, 1.5f);
+        solidBrush_->SetColor(lineColor);
+        d2dCtx_->DrawLine(D2D1::Point2F(rect.left, y), D2D1::Point2F(waveRight, y), solidBrush_, 1.35f);
         return;
     }
-
-    float maxFt = 25.0f;
-    for (size_t i = 0; i < snap.frametimeCount; ++i) {
-        maxFt = std::max(maxFt, snap.frametimeHistory[i]);
-    }
-    maxFt = std::clamp(maxFt * 1.25f, 20.0f, 75.0f);
 
     ID2D1PathGeometry* geo = nullptr;
     ID2D1PathGeometry* geoSh = nullptr;
@@ -792,137 +923,12 @@ void OverlayWindow::DrawClassicFrametimeGraph(const TelemetrySnapshot& snap,
         sink->Close(); sinkSh->Close();
         sink->Release(); sinkSh->Release();
 
-        if (shadowBrush) d2dCtx_->DrawGeometry(geoSh, shadowBrush, 1.6f);
-        if (textBrush) d2dCtx_->DrawGeometry(geo, textBrush, 1.35f);
+        if (shadowBrush_) d2dCtx_->DrawGeometry(geoSh, shadowBrush_, 1.6f);
+        solidBrush_->SetColor(lineColor);
+        d2dCtx_->DrawGeometry(geo, solidBrush_, 1.35f);
     }
     SafeRelease(geo);
     SafeRelease(geoSh);
-    SafeRelease(shadowBrush);
-    SafeRelease(textBrush);
-}
-
-void OverlayWindow::DrawFrametimeGraph(const TelemetrySnapshot& snap,
-                                       const D2D1_RECT_F& rect,
-                                       const D2D1_COLOR_F& accent,
-                                       const ThemePalette& pal) {
-    float w = rect.right - rect.left;
-    float h = rect.bottom - rect.top;
-    if (w < 20.0f || h < 10.0f) return;
-
-    // Subtle dark recessed graph container
-    ID2D1SolidColorBrush* bgBrush = nullptr;
-    d2dCtx_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.24f), &bgBrush);
-    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, 5.0f, 5.0f);
-    if (bgBrush) {
-        d2dCtx_->FillRoundedRectangle(rr, bgBrush);
-        bgBrush->Release();
-    }
-
-    // Subtle baseline grid line (50%)
-    ID2D1SolidColorBrush* gridBrush = nullptr;
-    d2dCtx_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.07f), &gridBrush);
-    if (gridBrush) {
-        float midY = rect.top + h * 0.5f;
-        d2dCtx_->DrawLine(D2D1::Point2F(rect.left + 3, midY), D2D1::Point2F(rect.right - 3, midY), gridBrush, 0.75f);
-        gridBrush->Release();
-    }
-
-    if (!snap.hasFrames || snap.frametimeCount < 2) {
-        // Flat idle trace
-        ID2D1SolidColorBrush* idleBrush = nullptr;
-        d2dCtx_->CreateSolidColorBrush(D2D1::ColorF(accent.r, accent.g, accent.b, 0.35f), &idleBrush);
-        if (idleBrush) {
-            float y = rect.bottom - h * 0.35f;
-            d2dCtx_->DrawLine(D2D1::Point2F(rect.left + 4, y), D2D1::Point2F(rect.right - 4, y), idleBrush, 1.2f);
-            idleBrush->Release();
-        }
-        return;
-    }
-
-    // Dynamic range: keep stable baseline visible while highlighting spikes
-    float maxFt = 16.6f;
-    for (size_t i = 0; i < snap.frametimeCount; ++i) {
-        maxFt = std::max(maxFt, snap.frametimeHistory[i]);
-    }
-    maxFt = std::clamp(maxFt * 1.15f, 12.0f, 65.0f);
-    float minFt = 0.0f;
-
-    ID2D1PathGeometry* lineGeo = nullptr;
-    ID2D1PathGeometry* fillGeo = nullptr;
-    d2dFactory_->CreatePathGeometry(&lineGeo);
-    d2dFactory_->CreatePathGeometry(&fillGeo);
-    if (!lineGeo || !fillGeo) {
-        SafeRelease(lineGeo);
-        SafeRelease(fillGeo);
-        return;
-    }
-
-    ID2D1GeometrySink* lineSink = nullptr;
-    ID2D1GeometrySink* fillSink = nullptr;
-    lineGeo->Open(&lineSink);
-    fillGeo->Open(&fillSink);
-
-    float padX = 3.0f;
-    float padY = 3.0f;
-    float usableW = w - padX * 2.0f;
-    float usableH = h - padY * 2.0f;
-    size_t n = snap.frametimeCount;
-
-    for (size_t i = 0; i < n; ++i) {
-        float t = static_cast<float>(i) / static_cast<float>(std::max<size_t>(1, n - 1));
-        float x = rect.left + padX + t * usableW;
-        float v = std::clamp(snap.frametimeHistory[i], minFt, maxFt);
-        float norm = (v - minFt) / (maxFt - minFt);
-        float y = rect.bottom - padY - norm * usableH;
-
-        D2D1_POINT_2F pt = D2D1::Point2F(x, y);
-        if (i == 0) {
-            lineSink->BeginFigure(pt, D2D1_FIGURE_BEGIN_HOLLOW);
-            fillSink->BeginFigure(D2D1::Point2F(x, rect.bottom - 1.5f), D2D1_FIGURE_BEGIN_FILLED);
-            fillSink->AddLine(pt);
-        } else {
-            lineSink->AddLine(pt);
-            fillSink->AddLine(pt);
-        }
-        if (i + 1 == n) {
-            fillSink->AddLine(D2D1::Point2F(x, rect.bottom - 1.5f));
-        }
-    }
-
-    lineSink->EndFigure(D2D1_FIGURE_END_OPEN);
-    fillSink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    lineSink->Close();
-    fillSink->Close();
-    lineSink->Release();
-    fillSink->Release();
-
-    // Gradient area fill under curve
-    D2D1_GRADIENT_STOP stops[2] = {
-        { 0.0f, pal.graphFillTop },
-        { 1.0f, pal.graphFillBottom }
-    };
-    ID2D1GradientStopCollection* stopColl = nullptr;
-    if (SUCCEEDED(d2dCtx_->CreateGradientStopCollection(stops, 2, &stopColl)) && stopColl) {
-        ID2D1LinearGradientBrush* gradBrush = nullptr;
-        if (SUCCEEDED(d2dCtx_->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(rect.left, rect.top), D2D1::Point2F(rect.left, rect.bottom)),
-                stopColl, &gradBrush)) && gradBrush) {
-            d2dCtx_->FillGeometry(fillGeo, gradBrush);
-            gradBrush->Release();
-        }
-        stopColl->Release();
-    }
-
-    // Crisp anti-aliased frametime curve
-    ID2D1SolidColorBrush* strokeBrush = nullptr;
-    d2dCtx_->CreateSolidColorBrush(D2D1::ColorF(accent.r, accent.g, accent.b, 0.95f), &strokeBrush);
-    if (strokeBrush) {
-        d2dCtx_->DrawGeometry(lineGeo, strokeBrush, 1.5f);
-        strokeBrush->Release();
-    }
-
-    lineGeo->Release();
-    fillGeo->Release();
 }
 
 void OverlayWindow::UpdateWindowGeometry(float pillW, float pillH) {
@@ -931,73 +937,88 @@ void OverlayWindow::UpdateWindowGeometry(float pillW, float pillH) {
     UINT neededW = static_cast<UINT>(std::ceil(pillW + kGlowPad * 2.0f));
     UINT neededH = static_cast<UINT>(std::ceil(pillH + kGlowPad * 2.0f));
 
-    auto monitors = EnumerateMonitors();
-    RECT mon{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-    if (!monitors.empty()) {
-        int idx = std::clamp(cfg_.monitorIndex, 0, static_cast<int>(monitors.size()) - 1);
-        mon = monitors[idx].bounds;
+    // OLED Burn-In Pixel-Shift (±3px slow Lissajous drift over ~4 minutes — imperceptible to eye)
+    int oledOffX = 0, oledOffY = 0;
+    if (cfg_.oledPixelShift && !dragging_) {
+        double sec = static_cast<double>(GetTickCount64()) / 1000.0;
+        oledOffX = static_cast<int>(std::lround(std::sin(sec * 0.025) * 3.0));
+        oledOffY = static_cast<int>(std::lround(std::cos(sec * 0.019) * 2.0));
     }
 
-    int mx = cfg_.marginX;
-    int my = cfg_.marginY;
     int pad = static_cast<int>(kGlowPad);
-    int winX = mon.left + mx - pad;
-    int winY = mon.top + my - pad;
+    int winX = 0, winY = 0;
 
-    int monW = mon.right - mon.left;
-    int pillWi = static_cast<int>(std::ceil(pillW));
-    int pillHi = static_cast<int>(std::ceil(pillH));
+    if (cfg_.useCustomPos) {
+        winX = cfg_.customPosX - pad + oledOffX;
+        winY = cfg_.customPosY - pad + oledOffY;
+    } else {
+        RECT mon{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        if (!cachedMonitors_.empty()) {
+            int idx = std::clamp(cfg_.monitorIndex, 0, static_cast<int>(cachedMonitors_.size()) - 1);
+            mon = cachedMonitors_[idx].bounds;
+        }
 
-    switch (cfg_.anchor) {
-        case Anchor::TopLeft:
-            winX = mon.left + mx - pad;
-            winY = mon.top + my - pad;
-            break;
-        case Anchor::TopCenter:
-            winX = mon.left + (monW - pillWi) / 2 - pad;
-            winY = mon.top + my - pad;
-            break;
-        case Anchor::TopRight:
-            winX = mon.right - mx - pillWi - pad;
-            winY = mon.top + my - pad;
-            break;
-        case Anchor::BottomLeft:
-            winX = mon.left + mx - pad;
-            winY = mon.bottom - my - pillHi - pad;
-            break;
-        case Anchor::BottomCenter:
-            winX = mon.left + (monW - pillWi) / 2 - pad;
-            winY = mon.bottom - my - pillHi - pad;
-            break;
-        case Anchor::BottomRight:
-            winX = mon.right - mx - pillWi - pad;
-            winY = mon.bottom - my - pillHi - pad;
-            break;
+        int mx = cfg_.marginX;
+        int my = cfg_.marginY;
+        int monW = mon.right - mon.left;
+        int pillWi = static_cast<int>(std::ceil(pillW));
+        int pillHi = static_cast<int>(std::ceil(pillH));
+
+        switch (cfg_.anchor) {
+            case Anchor::TopLeft:
+                winX = mon.left + mx - pad;
+                winY = mon.top + my - pad;
+                break;
+            case Anchor::TopCenter:
+                winX = mon.left + (monW - pillWi) / 2 - pad;
+                winY = mon.top + my - pad;
+                break;
+            case Anchor::TopRight:
+                winX = mon.right - mx - pillWi - pad;
+                winY = mon.top + my - pad;
+                break;
+            case Anchor::BottomLeft:
+                winX = mon.left + mx - pad;
+                winY = mon.bottom - my - pillHi - pad;
+                break;
+            case Anchor::BottomCenter:
+                winX = mon.left + (monW - pillWi) / 2 - pad;
+                winY = mon.bottom - my - pillHi - pad;
+                break;
+            case Anchor::BottomRight:
+                winX = mon.right - mx - pillWi - pad;
+                winY = mon.bottom - my - pillHi - pad;
+                break;
+        }
+        winX += oledOffX;
+        winY += oledOffY;
     }
 
     bool sizeChanged = (neededW != surfaceW_ || neededH != surfaceH_);
-    bool posChanged = (winX != lastWinX_ || winY != lastWinY_);
+    bool posChanged = (!dragging_ && (winX != lastWinX_ || winY != lastWinY_));
 
-    // Periodically re-assert HWND_TOPMOST (every ~2s) so borderless games never cover the pill
-    bool reassertTopmost = (!pauseTopmost_ && (++topmostTick_ >= 120));
-    if (reassertTopmost) topmostTick_ = 0;
+    uint64_t nowMs = GetTickCount64();
+    bool reassertTopmost = (!pauseTopmost_ && !dragging_ && (nowMs - lastTopmostMs_ >= 2500));
+    if (reassertTopmost) lastTopmostMs_ = nowMs;
 
     if (sizeChanged || posChanged || reassertTopmost) {
-        SetWindowPos(hwnd_, pauseTopmost_ ? HWND_TOP : HWND_TOPMOST, winX, winY,
+        SetWindowPos(hwnd_, pauseTopmost_ ? HWND_TOP : HWND_TOPMOST,
+                     dragging_ ? lastWinX_ : winX, dragging_ ? lastWinY_ : winY,
                      static_cast<int>(neededW), static_cast<int>(neededH),
-                     SWP_NOACTIVATE | (cfg_.visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
-        lastWinX_ = winX;
-        lastWinY_ = winY;
+                     SWP_NOACTIVATE | ((cfg_.visible && !autoHidden_) ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+        if (!dragging_) {
+            lastWinX_ = winX;
+            lastWinY_ = winY;
+        }
     }
     if (sizeChanged) {
         ResizeSwapChain(neededW, neededH);
     }
 
-    // Hold Alt while hovering over the pill to enable Alt+RightClick (menu) / Alt+LeftClick (settings),
-    // while keeping 100% click-through during normal desktop & gaming use!
+    // Alt + hover enables Alt+RightClick (menu), Alt+LeftClick (settings), and Alt+LeftDrag (move)!
     bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-    bool wantInteractive = false;
-    if (altDown && cfg_.visible) {
+    bool wantInteractive = dragging_;
+    if (!wantInteractive && altDown && cfg_.visible && !autoHidden_) {
         POINT pt{};
         if (GetCursorPos(&pt)) {
             RECT rc{};
@@ -1017,11 +1038,20 @@ void OverlayWindow::UpdateWindowGeometry(float pillW, float pillH) {
 }
 
 void OverlayWindow::Render(const TelemetrySnapshot& snap) {
-    if (!cfg_.visible || !d2dCtx_ || !swapChain_) return;
+    if (!d2dCtx_ || !swapChain_ || !solidBrush_) return;
+
+    // Smart Auto-Hide on Desktop (Game-Only mode, zero SHQueryUserNotificationState!)
+    bool wantAutoHide = (cfg_.autoHideDesktop && !snap.isGameActive && !dragging_ && !pauseTopmost_);
+    if (wantAutoHide != autoHidden_) {
+        autoHidden_ = wantAutoHide;
+        SetVisible(cfg_.visible && !autoHidden_);
+    }
+    if (!cfg_.visible || autoHidden_) return;
 
     float s = std::clamp(cfg_.scale, 0.7f, 1.8f);
+    float br = std::clamp(cfg_.textBrightness, 0.35f, 1.0f);
 
-    // 1. Resolve target accent color & smooth color transition
+    // 1. Accent color transition
     uint32_t targetRgb = snap.dynamicAccentRgb;
     if (cfg_.theme == UiTheme::IslandSync || cfg_.colorMode == ColorMode::DynamicIslandSync) {
         targetRgb = snap.islandSyncValid ? snap.islandSyncRgb : snap.dynamicAccentRgb;
@@ -1029,25 +1059,25 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
         targetRgb = cfg_.staticAccentRgb;
     }
 
-    float tr = static_cast<float>((targetRgb >> 16) & 0xFF) / 255.0f;
-    float tg = static_cast<float>((targetRgb >> 8) & 0xFF) / 255.0f;
-    float tb = static_cast<float>(targetRgb & 0xFF) / 255.0f;
+    float tr = (static_cast<float>((targetRgb >> 16) & 0xFF) / 255.0f) * br;
+    float tg = (static_cast<float>((targetRgb >> 8) & 0xFF) / 255.0f) * br;
+    float tb = (static_cast<float>(targetRgb & 0xFF) / 255.0f) * br;
 
     if (firstFrame_) {
         animR_ = tr; animG_ = tg; animB_ = tb;
     } else {
-        animR_ += (tr - animR_) * 0.12f;
-        animG_ += (tg - animG_) * 0.12f;
-        animB_ += (tb - animB_) * 0.12f;
+        animR_ += (tr - animR_) * 0.22f;
+        animG_ += (tg - animG_) * 0.22f;
+        animB_ += (tb - animB_) * 0.22f;
     }
     D2D1_COLOR_F accent = D2D1::ColorF(animR_, animG_, animB_, 1.0f);
     ThemePalette pal = BuildPalette(accent);
 
-    pulsePhase_ += (snap.health == HealthState::Critical) ? 0.14f : 0.045f;
+    pulsePhase_ += (snap.health == HealthState::Critical) ? 0.20f : 0.08f;
     if (pulsePhase_ > 6.28318f) pulsePhase_ -= 6.28318f;
     float pulse = 0.5f + 0.5f * std::sin(pulsePhase_);
 
-    // 2. Build metric chips (or Classic OSD rows)
+    // 2. Build layout content
     std::vector<MetricChip> row1, row2;
     std::vector<OsdRow> osdRows;
     bool showGraph = false;
@@ -1067,19 +1097,25 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
         }
     }
 
-    // 3. Measure target pill dimensions cleanly
-    float padX = (effectiveLayout == LayoutStyle::ClassicOsd && cfg_.theme == UiTheme::ClassicRtss) ? (8.0f * s) : (14.0f * s);
-    float padY = (effectiveLayout == LayoutStyle::ClassicOsd && cfg_.theme == UiTheme::ClassicRtss) ? (6.0f * s) : (8.0f * s);
+    // 3. Measure target dimensions
+    float padX = (effectiveLayout == LayoutStyle::ClassicOsd && cfg_.theme == UiTheme::ClassicRtss) ? (10.0f * s) : (14.0f * s);
+    float padY = (effectiveLayout == LayoutStyle::ClassicOsd && cfg_.theme == UiTheme::ClassicRtss) ? (8.0f * s) : (8.0f * s);
     float chipGap = 11.0f * s;
     float groupExtraGap = 10.0f * s;
     float ledSpace = 15.0f * s;
-    float graphW = showGraph ? (108.0f * s) : 0.0f;
-    float graphH = 24.0f * s;
+    float graphW = showGraph ? (116.0f * s) : 0.0f;
+    float graphH = 25.0f * s;
 
-    // Column metrics for ClassicOsd alignment
+    // Classic OSD column layout with optional crisp micro-headers per cell
+    bool showSubLabels = (effectiveLayout == LayoutStyle::ClassicOsd && cfg_.rtssColumnLabels);
     float osdLabelColW = 54.0f * s;
-    float osdRowH = 21.5f * s;
-    float osdGraphH = 44.0f * s;
+    float osdSubH = showSubLabels ? (10.5f * s) : 0.0f;
+    float osdValH = 19.5f * s;
+    float osdRowGap = showSubLabels ? (4.5f * s) : (2.5f * s);
+    float osdRowStride = osdSubH + osdValH + osdRowGap;
+    float osdColGap = 15.0f * s;
+    float osdGraphH = 48.0f * s;
+    std::vector<float> osdCellColW;
     std::vector<float> osdValColW;
     std::vector<float> osdUnitColW;
 
@@ -1111,28 +1147,33 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
     if (effectiveLayout == LayoutStyle::ClassicOsd) {
         size_t maxCols = 0;
         for (const auto& r : osdRows) {
-            osdLabelColW = std::max(osdLabelColW, MeasureTextWidth(r.label, fmtOsdBold_) + 10.0f * s);
+            osdLabelColW = std::max(osdLabelColW, MeasureTextWidth(r.label, fmtOsdBold_) + 14.0f * s);
             maxCols = std::max(maxCols, r.cells.size());
         }
-        osdValColW.assign(maxCols, 36.0f * s);
-        osdUnitColW.assign(maxCols, 20.0f * s);
+        osdValColW.assign(maxCols, 34.0f * s);
+        osdUnitColW.assign(maxCols, 18.0f * s);
+        osdCellColW.assign(maxCols, 54.0f * s);
+
         for (const auto& r : osdRows) {
             for (size_t c = 0; c < r.cells.size(); ++c) {
-                osdValColW[c] = std::max(osdValColW[c], MeasureTextWidth(r.cells[c].value, fmtOsdBold_) + 4.0f * s);
-                osdUnitColW[c] = std::max(osdUnitColW[c], MeasureTextWidth(r.cells[c].unit, fmtOsdUnit_) + 6.0f * s);
+                float vw = MeasureTextWidth(r.cells[c].value, fmtOsdBold_) + 3.0f * s;
+                float uw = r.cells[c].unit.empty() ? 0.0f : (MeasureTextWidth(r.cells[c].unit, fmtOsdUnit_) + 5.0f * s);
+                float sw = showSubLabels ? (MeasureTextWidth(r.cells[c].subLabel, fmtOsdSub_) + 4.0f * s) : 0.0f;
+                osdValColW[c] = std::max(osdValColW[c], vw);
+                osdUnitColW[c] = std::max(osdUnitColW[c], uw);
+                osdCellColW[c] = std::max(osdCellColW[c], std::max(osdValColW[c] + osdUnitColW[c] + 3.0f * s, sw));
             }
         }
         float colsTotalW = osdLabelColW;
         for (size_t c = 0; c < maxCols; ++c) {
-            colsTotalW += osdValColW[c] + osdUnitColW[c] + 10.0f * s;
+            colsTotalW += osdCellColW[c] + (c + 1 < maxCols ? osdColGap : 0.0f);
         }
-        targetW = std::max(showGraph ? 320.0f * s : 180.0f * s, padX * 2.0f + colsTotalW);
-        targetH = padY * 2.0f + static_cast<float>(osdRows.size()) * osdRowH + (showGraph ? (osdGraphH + 6.0f * s) : 0.0f);
+        targetW = std::max(showGraph ? 340.0f * s : 200.0f * s, padX * 2.0f + colsTotalW);
+        targetH = padY * 2.0f + static_cast<float>(osdRows.size()) * osdRowStride + (showGraph ? (osdGraphH + 6.0f * s) : 0.0f);
     } else if (effectiveLayout == LayoutStyle::CompactVertical) {
-        // Vertical stacked card
         std::vector<MetricChip> all = row1;
         for (const auto& c : row2) all.push_back(c);
-        float maxW = 128.0f * s;
+        float maxW = 132.0f * s;
         for (const auto& c : all) {
             float lw = c.label.empty() ? 0.0f : (MeasureTextWidth(c.label, fmtLabel_) + 10.0f * s);
             float vw = MeasureTextWidth(c.value, c.isHero ? fmtHero_ : fmtValue_) +
@@ -1152,16 +1193,17 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
         targetH = std::max(36.0f * s, padY * 2.0f + 22.0f * s);
     }
 
-    // Smooth spring-like resize animation
     if (firstFrame_) {
         animPillW_ = targetW;
         animPillH_ = targetH;
         firstFrame_ = false;
+        isAnimating_ = false;
     } else {
-        animPillW_ += (targetW - animPillW_) * 0.24f;
-        animPillH_ += (targetH - animPillH_) * 0.24f;
-        if (std::fabs(targetW - animPillW_) < 0.5f) animPillW_ = targetW;
-        if (std::fabs(targetH - animPillH_) < 0.5f) animPillH_ = targetH;
+        animPillW_ += (targetW - animPillW_) * 0.30f;
+        animPillH_ += (targetH - animPillH_) * 0.30f;
+        if (std::fabs(targetW - animPillW_) < 0.7f) animPillW_ = targetW;
+        if (std::fabs(targetH - animPillH_) < 0.7f) animPillH_ = targetH;
+        isAnimating_ = (std::fabs(targetW - animPillW_) > 0.7f || std::fabs(targetH - animPillH_) > 0.7f);
     }
 
     UpdateWindowGeometry(animPillW_, animPillH_);
@@ -1178,24 +1220,21 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
     float radius = std::min(cfg_.cornerRadius * s, maxRadius);
     D2D1_ROUNDED_RECT pillRR = D2D1::RoundedRect(pillRect, radius, radius);
 
-    // 4a. Soft outer performance glow (intensifies smoothly on Critical / CyberNeon)
+    // 4a. Soft outer glow (reusing cached solidBrush_)
     if (cfg_.glowEffect && pal.drawBg && pal.glowAlpha > 0.01f) {
         float alertBoost = (snap.health == HealthState::Critical) ? (0.14f + 0.14f * pulse) : 0.0f;
         float baseGlow = pal.glowAlpha + alertBoost;
         for (int i = 3; i >= 1; --i) {
             float expand = static_cast<float>(i) * 3.0f;
             float a = baseGlow * (0.28f / static_cast<float>(i));
-            ID2D1SolidColorBrush* gb = nullptr;
-            if (SUCCEEDED(d2dCtx_->CreateSolidColorBrush(D2D1::ColorF(accent.r, accent.g, accent.b, a), &gb)) && gb) {
-                D2D1_RECT_F gr = D2D1::RectF(pillRect.left - expand, pillRect.top - expand,
-                                             pillRect.right + expand, pillRect.bottom + expand);
-                d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(gr, radius + expand * 0.6f, radius + expand * 0.6f), gb);
-                gb->Release();
-            }
+            solidBrush_->SetColor(D2D1::ColorF(accent.r, accent.g, accent.b, a));
+            D2D1_RECT_F gr = D2D1::RectF(pillRect.left - expand, pillRect.top - expand,
+                                         pillRect.right + expand, pillRect.bottom + expand);
+            d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(gr, radius + expand * 0.6f, radius + expand * 0.6f), solidBrush_);
         }
     }
 
-    // 4b. Pill background gradient
+    // 4b. Background gradient + border
     if (pal.drawBg) {
         D2D1_GRADIENT_STOP stops[2] = { {0.0f, pal.bgTop}, {1.0f, pal.bgBottom} };
         ID2D1GradientStopCollection* sc = nullptr;
@@ -1211,103 +1250,71 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
             sc->Release();
         }
 
-        // Subtle top glass sheen highlight
         if (pal.topSheen.a > 0.01f) {
-            ID2D1SolidColorBrush* sheenBrush = nullptr;
-            if (SUCCEEDED(d2dCtx_->CreateSolidColorBrush(pal.topSheen, &sheenBrush)) && sheenBrush) {
-                float inset = std::min(radius * 0.6f, 14.0f);
-                d2dCtx_->DrawLine(
-                    D2D1::Point2F(pillRect.left + inset, pillRect.top + 1.0f),
-                    D2D1::Point2F(pillRect.right - inset, pillRect.top + 1.0f),
-                    sheenBrush, 1.0f);
-                sheenBrush->Release();
-            }
+            solidBrush_->SetColor(pal.topSheen);
+            float inset = std::min(radius * 0.6f, 14.0f);
+            d2dCtx_->DrawLine(D2D1::Point2F(pillRect.left + inset, pillRect.top + 1.0f),
+                              D2D1::Point2F(pillRect.right - inset, pillRect.top + 1.0f), solidBrush_, 1.0f);
         }
 
-        // Crisp rim border (pulses gently on thermal/stutter alert)
-        if (cfg_.borderIntensity > 0.02f) {
+        if (cfg_.borderIntensity > 0.02f && pal.borderWidth > 0.01f) {
             D2D1_COLOR_F bc = pal.borderColor;
-            if (snap.health == HealthState::Critical) {
-                bc.a = std::min(1.0f, bc.a + 0.30f * pulse);
-            }
-            ID2D1SolidColorBrush* borderBrush = nullptr;
-            if (SUCCEEDED(d2dCtx_->CreateSolidColorBrush(bc, &borderBrush)) && borderBrush) {
-                d2dCtx_->DrawRoundedRectangle(pillRR, borderBrush, pal.borderWidth);
-                borderBrush->Release();
-            }
+            if (snap.health == HealthState::Critical) bc.a = std::min(1.0f, bc.a + 0.30f * pulse);
+            if (dragging_) bc = D2D1::ColorF(0.22f, 0.74f, 0.97f, 0.95f); // Bright cyan highlight while Alt+Dragging!
+            solidBrush_->SetColor(bc);
+            d2dCtx_->DrawRoundedRectangle(pillRR, solidBrush_, pal.borderWidth);
         }
+    } else if (dragging_) {
+        solidBrush_->SetColor(D2D1::ColorF(0.22f, 0.74f, 0.97f, 0.85f));
+        d2dCtx_->DrawRoundedRectangle(pillRR, solidBrush_, 1.5f);
     }
-
-    // Reusable brushes
-    ID2D1SolidColorBrush* labelBrush = nullptr;
-    ID2D1SolidColorBrush* unitBrush = nullptr;
-    ID2D1SolidColorBrush* divBrush = nullptr;
-    ID2D1SolidColorBrush* accentBrush = nullptr;
-    d2dCtx_->CreateSolidColorBrush(pal.textLabel, &labelBrush);
-    d2dCtx_->CreateSolidColorBrush(pal.textUnit, &unitBrush);
-    d2dCtx_->CreateSolidColorBrush(pal.divider, &divBrush);
-    d2dCtx_->CreateSolidColorBrush(accent, &accentBrush);
 
     auto drawStatusDot = [&](float cx, float cy) {
         float dotR = 3.6f * s;
-        // Soft halo
-        ID2D1SolidColorBrush* halo = nullptr;
         float haloAlpha = (snap.health == HealthState::Critical) ? (0.35f + 0.35f * pulse) : 0.25f;
-        if (SUCCEEDED(d2dCtx_->CreateSolidColorBrush(D2D1::ColorF(accent.r, accent.g, accent.b, haloAlpha), &halo)) && halo) {
-            d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), dotR * 2.1f, dotR * 2.1f), halo);
-            halo->Release();
-        }
-        if (accentBrush) {
-            d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), dotR, dotR), accentBrush);
-        }
+        solidBrush_->SetColor(D2D1::ColorF(accent.r, accent.g, accent.b, haloAlpha));
+        d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), dotR * 2.1f, dotR * 2.1f), solidBrush_);
+        solidBrush_->SetColor(accent);
+        d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), dotR, dotR), solidBrush_);
     };
 
     auto drawHorizontalRow = [&](const std::vector<MetricChip>& r, float rowTop, float rowH, bool withLed, bool withGraph) {
         float x = pillRect.left + padX;
         float midY = rowTop + rowH * 0.5f;
-
         if (withLed) {
             drawStatusDot(x + 3.5f * s, midY);
             x += ledSpace;
         }
-
         for (size_t i = 0; i < r.size(); ++i) {
             const auto& c = r[i];
             if (i > 0) {
-                if (c.startNewGroup && cfg_.showDividers && divBrush) {
+                if (c.startNewGroup && cfg_.showDividers) {
                     float dx = x + (chipGap + groupExtraGap) * 0.5f - chipGap * 0.1f;
+                    solidBrush_->SetColor(pal.divider);
                     d2dCtx_->DrawLine(D2D1::Point2F(dx, rowTop + 4.0f * s),
-                                      D2D1::Point2F(dx, rowTop + rowH - 4.0f * s), divBrush, 1.0f);
+                                      D2D1::Point2F(dx, rowTop + rowH - 4.0f * s), solidBrush_, 1.0f);
                     x += chipGap + groupExtraGap;
                 } else {
                     x += chipGap;
                 }
             }
-
-            if (!c.label.empty() && labelBrush) {
+            if (!c.label.empty()) {
                 float lw = MeasureTextWidth(c.label, fmtLabel_);
-                DrawTextTabular(c.label, fmtLabel_, D2D1::RectF(x, rowTop + 1.0f * s, x + lw + 4.0f, rowTop + rowH), labelBrush);
+                DrawTextTabular(c.label, fmtLabel_, D2D1::RectF(x, rowTop + 1.0f * s, x + lw + 4.0f, rowTop + rowH), pal.textLabel);
                 x += lw + 4.0f * s;
             }
-
             IDWriteTextFormat* vfmt = c.isHero ? fmtHero_ : fmtValue_;
             float vw = MeasureTextWidth(c.value, vfmt);
-            ID2D1SolidColorBrush* vb = nullptr;
-            uint32_t col = c.isHero && snap.hasFrames ? targetRgb : c.valueColorRgb;
-            if (SUCCEEDED(d2dCtx_->CreateSolidColorBrush(RgbToD2D(col, 0.98f), &vb)) && vb) {
-                DrawTextTabular(c.value, vfmt, D2D1::RectF(x, rowTop, x + vw + 4.0f, rowTop + rowH), vb);
-                vb->Release();
-            }
+            uint32_t col = (c.isHero && snap.hasFrames) ? targetRgb : c.valueColorRgb;
+            DrawTextTabular(c.value, vfmt, D2D1::RectF(x, rowTop, x + vw + 4.0f, rowTop + rowH), RgbToD2D(col, 0.98f));
             x += vw;
-
-            if (!c.unit.empty() && unitBrush) {
+            if (!c.unit.empty()) {
                 x += 1.5f * s;
                 float uw = MeasureTextWidth(c.unit, fmtUnit_);
-                DrawTextTabular(c.unit, fmtUnit_, D2D1::RectF(x, rowTop + 1.5f * s, x + uw + 4.0f, rowTop + rowH), unitBrush);
+                DrawTextTabular(c.unit, fmtUnit_, D2D1::RectF(x, rowTop + 1.5f * s, x + uw + 4.0f, rowTop + rowH), pal.textUnit);
                 x += uw;
             }
         }
-
         if (withGraph) {
             float gx = pillRect.right - padX - graphW;
             float gy = midY - graphH * 0.5f;
@@ -1315,49 +1322,64 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
         }
     };
 
-    // 5. Render according to active layout
+    // 5. Render layout
     if (effectiveLayout == LayoutStyle::ClassicOsd) {
-        bool useShadow = (cfg_.theme == UiTheme::ClassicRtss || cfg_.theme == UiTheme::MinimalStealth || cfg_.bgOpacity < 0.5f);
+        bool useShadow = (cfg_.theme == UiTheme::ClassicRtss || cfg_.theme == UiTheme::MinimalStealth || cfg_.bgOpacity < 0.55f);
+        D2D1_COLOR_F subLblCol = D2D1::ColorF(0.68f * br, 0.74f * br, 0.82f * br, 0.88f);
         float y = pillRect.top + padY;
 
-        for (const auto& r : osdRows) {
-            float x = pillRect.left + padX;
-            // Category label (GPU / MEM / CPU / RAM / DXGI)
-            ID2D1SolidColorBrush* lb = nullptr;
-            if (SUCCEEDED(d2dCtx_->CreateSolidColorBrush(RgbToD2D(r.labelColorRgb, 0.98f), &lb)) && lb) {
-                DrawTextTabular(r.label, fmtOsdBold_, D2D1::RectF(x, y, x + osdLabelColW, y + osdRowH), lb, useShadow);
-                lb->Release();
+        for (size_t ri = 0; ri < osdRows.size(); ++ri) {
+            const auto& r = osdRows[ri];
+            if (ri > 0 && cfg_.showDividers) {
+                solidBrush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f));
+                d2dCtx_->DrawLine(D2D1::Point2F(pillRect.left + padX, y - osdRowGap * 0.45f),
+                                  D2D1::Point2F(pillRect.right - padX, y - osdRowGap * 0.45f), solidBrush_, 0.75f);
             }
+
+            float x = pillRect.left + padX;
+            // Category label aligned vertically with the value line
+            DrawTextTabular(r.label, fmtOsdBold_,
+                            D2D1::RectF(x, y + osdSubH, x + osdLabelColW, y + osdSubH + osdValH),
+                            RgbToD2D(r.labelColorRgb, 0.98f), useShadow);
             x += osdLabelColW;
 
-            // Aligned right-justified values + superscript units
             for (size_t c = 0; c < r.cells.size(); ++c) {
                 const auto& cell = r.cells[c];
+                float colW = osdCellColW[c];
                 float vw = MeasureTextWidth(cell.value, fmtOsdBold_);
-                float valX = x + std::max(0.0f, osdValColW[c] - vw);
+                float uw = cell.unit.empty() ? 0.0f : MeasureTextWidth(cell.unit, fmtOsdUnit_);
+                float valBlockW = vw + (cell.unit.empty() ? 0.0f : (2.5f * s + uw));
+                float cellStartX = x;
 
-                ID2D1SolidColorBrush* vb = nullptr;
-                if (SUCCEEDED(d2dCtx_->CreateSolidColorBrush(RgbToD2D(cell.colorRgb, 0.98f), &vb)) && vb) {
-                    DrawTextTabular(cell.value, fmtOsdBold_, D2D1::RectF(valX, y, valX + vw + 4.0f, y + osdRowH), vb, useShadow);
-                    if (!cell.unit.empty()) {
-                        float ux = x + osdValColW[c] + 3.0f * s;
-                        DrawTextTabular(cell.unit, fmtOsdUnit_, D2D1::RectF(ux, y + 2.5f * s, ux + osdUnitColW[c] + 6.0f, y + osdRowH), vb, useShadow);
-                    }
-                    vb->Release();
+                // Subtle micro-caption directly above each number (e.g. TEMP, USE, CLOCK, POWER, FAN, VRAM, 1% LOW)
+                if (showSubLabels && !cell.subLabel.empty()) {
+                    DrawTextTabular(cell.subLabel, fmtOsdSub_,
+                                    D2D1::RectF(cellStartX, y, cellStartX + colW + 4.0f, y + osdSubH + 2.0f),
+                                    subLblCol, useShadow);
                 }
-                x += osdValColW[c] + osdUnitColW[c] + 10.0f * s;
+
+                // Crisp left-aligned under its micro-caption (or right-aligned in pure RTSS no-label mode)
+                float valX = showSubLabels ? cellStartX : (x + std::max(0.0f, osdValColW[c] - vw));
+                D2D1_COLOR_F vc = RgbToD2D(cell.colorRgb, 0.98f);
+                DrawTextTabular(cell.value, fmtOsdBold_,
+                                D2D1::RectF(valX, y + osdSubH, valX + vw + 4.0f, y + osdSubH + osdValH),
+                                vc, useShadow);
+                if (!cell.unit.empty()) {
+                    float ux = showSubLabels ? (valX + vw + 2.5f * s) : (x + osdValColW[c] + 3.0f * s);
+                    DrawTextTabular(cell.unit, fmtOsdUnit_,
+                                    D2D1::RectF(ux, y + osdSubH + 2.2f * s, ux + uw + 6.0f, y + osdSubH + osdValH),
+                                    vc, useShadow);
+                }
+                (void)valBlockW;
+                x += colW + osdColGap;
             }
-            y += osdRowH;
+            y += osdRowStride;
         }
 
         if (showGraph) {
-            y += 4.0f * s;
-            D2D1_COLOR_F lineCol = (cfg_.theme == UiTheme::ClassicRtss)
-                                       ? RgbToD2D(0xD69090, 0.95f)
-                                       : accent;
-            DrawClassicFrametimeGraph(snap,
-                                      D2D1::RectF(pillRect.left + padX, y, pillRect.right - padX, y + osdGraphH),
-                                      lineCol, s);
+            y += 3.0f * s;
+            D2D1_COLOR_F lineCol = (cfg_.theme == UiTheme::ClassicRtss) ? RgbToD2D(0xD69090, 0.95f) : accent;
+            DrawClassicFrametimeGraph(snap, D2D1::RectF(pillRect.left + padX, y, pillRect.right - padX, y + osdGraphH), lineCol, s);
         }
     } else if (effectiveLayout == LayoutStyle::CompactVertical) {
         std::vector<MetricChip> all = row1;
@@ -1367,34 +1389,28 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
         float lineH = 20.5f * s;
         for (size_t i = 0; i < all.size(); ++i) {
             const auto& c = all[i];
-            if (i > 0 && c.startNewGroup && cfg_.showDividers && divBrush) {
+            if (i > 0 && c.startNewGroup && cfg_.showDividers) {
+                solidBrush_->SetColor(pal.divider);
                 d2dCtx_->DrawLine(D2D1::Point2F(pillRect.left + padX, y),
-                                  D2D1::Point2F(pillRect.right - padX, y), divBrush, 0.8f);
+                                  D2D1::Point2F(pillRect.right - padX, y), solidBrush_, 0.8f);
             }
             float leftX = pillRect.left + padX;
             if (i == 0) {
                 drawStatusDot(leftX + 3.0f * s, y + lineH * 0.5f);
                 leftX += 13.0f * s;
             }
-            if (!c.label.empty() && labelBrush) {
+            if (!c.label.empty()) {
                 float lw = MeasureTextWidth(c.label, fmtLabel_);
-                DrawTextTabular(c.label, fmtLabel_, D2D1::RectF(leftX, y, leftX + lw + 6.0f, y + lineH), labelBrush);
+                DrawTextTabular(c.label, fmtLabel_, D2D1::RectF(leftX, y, leftX + lw + 6.0f, y + lineH), pal.textLabel);
             }
-
-            // Right-aligned value + unit
             IDWriteTextFormat* vfmt = c.isHero ? fmtHero_ : fmtValue_;
             float vw = MeasureTextWidth(c.value, vfmt);
             float uw = c.unit.empty() ? 0.0f : (2.0f * s + MeasureTextWidth(c.unit, fmtUnit_));
             float rx = pillRect.right - padX - vw - uw;
-
-            ID2D1SolidColorBrush* vb = nullptr;
-            uint32_t col = c.isHero && snap.hasFrames ? targetRgb : c.valueColorRgb;
-            if (SUCCEEDED(d2dCtx_->CreateSolidColorBrush(RgbToD2D(col, 0.98f), &vb)) && vb) {
-                DrawTextTabular(c.value, vfmt, D2D1::RectF(rx, y, rx + vw + 4.0f, y + lineH), vb);
-                vb->Release();
-            }
-            if (!c.unit.empty() && unitBrush) {
-                DrawTextTabular(c.unit, fmtUnit_, D2D1::RectF(rx + vw + 2.0f * s, y + 1.5f * s, pillRect.right - padX + 4.0f, y + lineH), unitBrush);
+            uint32_t col = (c.isHero && snap.hasFrames) ? targetRgb : c.valueColorRgb;
+            DrawTextTabular(c.value, vfmt, D2D1::RectF(rx, y, rx + vw + 4.0f, y + lineH), RgbToD2D(col, 0.98f));
+            if (!c.unit.empty()) {
+                DrawTextTabular(c.unit, fmtUnit_, D2D1::RectF(rx + vw + 2.0f * s, y + 1.5f * s, pillRect.right - padX + 4.0f, y + lineH), pal.textUnit);
             }
             y += lineH;
         }
@@ -1408,22 +1424,15 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
         drawHorizontalRow(row1, row1Top, row1H, true, showGraph);
 
         float divY = row1Top + row1H + 3.5f * s;
-        if (cfg_.showDividers && divBrush) {
+        if (cfg_.showDividers) {
+            solidBrush_->SetColor(pal.divider);
             d2dCtx_->DrawLine(D2D1::Point2F(pillRect.left + padX, divY),
-                              D2D1::Point2F(pillRect.right - padX, divY), divBrush, 0.85f);
+                              D2D1::Point2F(pillRect.right - padX, divY), solidBrush_, 0.85f);
         }
-
-        float row2Top = divY + 3.5f * s;
-        float row2H = 20.0f * s;
-        drawHorizontalRow(row2, row2Top, row2H, false, false);
+        drawHorizontalRow(row2, divY + 3.5f * s, 20.0f * s, false, false);
     } else {
         drawHorizontalRow(row1, pillRect.top + padY, animPillH_ - padY * 2.0f, true, showGraph);
     }
-
-    SafeRelease(labelBrush);
-    SafeRelease(unitBrush);
-    SafeRelease(divBrush);
-    SafeRelease(accentBrush);
 
     HRESULT hr = d2dCtx_->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
@@ -1432,7 +1441,8 @@ void OverlayWindow::Render(const TelemetrySnapshot& snap) {
         return;
     }
 
-    swapChain_->Present(1, 0);
+    // Present(0, 0): VRR / G-Sync / FreeSync friendly — never stalls DWM MPO at 60Hz VSync!
+    swapChain_->Present(0, 0);
 }
 
 } // namespace hud

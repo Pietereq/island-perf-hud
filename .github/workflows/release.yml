@@ -1,0 +1,46 @@
+name: Build & Release Island Performance HUD
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install llvm-mingw toolchain
+        shell: pwsh
+        run: |
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/20250402/llvm-mingw-20250402-ucrt-x86_64.zip"
+          curl.exe -sL $url -o "$env:TEMP\llvm-mingw.zip"
+          Expand-Archive -Path "$env:TEMP\llvm-mingw.zip" -DestinationPath "C:\llvm-mingw" -Force
+          $bin = (Get-ChildItem "C:\llvm-mingw" -Directory | Select-Object -First 1).FullName + "\bin"
+          echo "$bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build Portable EXE and Installer
+        shell: pwsh
+        run: |
+          .\build.ps1
+          Copy-Item "build\IslandPerfHud.exe" "build\IslandPerfHud-Portable.exe" -Force
+          Get-FileHash "build\IslandPerfHud-Setup.exe", "build\IslandPerfHud-Portable.exe" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } |
+            Out-File -FilePath "build\SHA256SUMS.txt" -Encoding ascii
+          Get-Content "build\SHA256SUMS.txt"
+
+      - name: Upload Release Assets (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/IslandPerfHud-Setup.exe
+            build/IslandPerfHud-Portable.exe
+            build/SHA256SUMS.txt
+          generate_release_notes: true

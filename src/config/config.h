@@ -42,6 +42,13 @@ enum class Anchor : int {
     BottomRight = 5
 };
 
+enum class FrametimeScale : int {
+    Auto = 0,
+    Max16Ms = 1,
+    Max33Ms = 2,
+    Max50Ms = 3
+};
+
 struct HotkeySpec {
     UINT modifiers = MOD_ALT;
     UINT vk = VK_F9;
@@ -71,9 +78,13 @@ struct MetricToggles {
     bool showCpuClock = true;
     bool showCpuPower = true;
 
-    // System
+    // System & Extras (v1.1)
     bool showRam = true;
     bool showProcessName = false;
+    bool showClock = false;
+    bool showSessionTime = false;
+    bool showBattery = false;
+    bool showBottleneck = false;
 };
 
 struct AppConfig {
@@ -81,21 +92,28 @@ struct AppConfig {
     bool visible = true;
     ViewMode viewMode = ViewMode::Extended;
     int pollIntervalMs = 500;
+    int hudRefreshHz = 30; // 2, 5, 15, 30, 60 (VRR/G-Sync safe!)
+    bool autoHideDesktop = false;
     bool startWithWindows = false;
+    bool startElevatedTask = false;
 
     // Appearance & UI Style
     UiTheme theme = UiTheme::DynamicOled;
     LayoutStyle layout = LayoutStyle::TwoRowCard;
     ColorMode colorMode = ColorMode::PerformanceDynamic;
-    uint32_t staticAccentRgb = 0x38BDF8; // Sky cyan
+    uint32_t staticAccentRgb = 0x38BDF8;
 
-    // Typography & Geometry
+    // Typography, Readability & OLED/HDR
     std::wstring fontFamily = L"Segoe UI Variable";
-    int fontWeight = 600; // 400, 500, 600, 700
+    int fontWeight = 600;
     float scale = 1.0f;
     float bgOpacity = 0.88f;
     float cornerRadius = 18.0f;
     float borderIntensity = 0.85f;
+    float textBrightness = 1.0f; // 0.35 .. 1.0 (HDR/night dimming)
+    FrametimeScale frametimeScale = FrametimeScale::Auto;
+    bool rtssColumnLabels = true; // Explicit column captions in Classic RTSS OSD
+    bool oledPixelShift = false;  // Subtle periodic pixel shift to prevent OLED burn-in
     bool showDividers = true;
     bool showUnits = true;
     bool showLabels = true;
@@ -113,11 +131,14 @@ struct AppConfig {
     int monitorIndex = 0;
     int marginX = 18;
     int marginY = 18;
+    bool useCustomPos = false;
+    int customPosX = 18;
+    int customPosY = 18;
 
     // Metrics
     MetricToggles metrics;
 
-    // Hotkeys
+    // Hotkeys (vk == 0 means disabled)
     HotkeySpec hkToggleVisible{MOD_ALT, VK_F9};
     HotkeySpec hkToggleMode{MOD_ALT, VK_F10};
     HotkeySpec hkCyclePosition{MOD_ALT, VK_F11};
@@ -125,10 +146,16 @@ struct AppConfig {
 };
 
 std::wstring GetConfigPath();
+std::string SerializeConfigToJson(const AppConfig& cfg);
+bool DeserializeConfigFromJson(const std::string& json, AppConfig& cfg);
 bool LoadConfig(AppConfig& cfg);
 bool SaveConfig(const AppConfig& cfg);
 std::wstring FormatHotkey(const HotkeySpec& hk);
+
 bool SetStartWithWindows(bool enable);
 bool IsStartWithWindowsEnabled();
+bool SetElevatedTaskAutostart(bool enable);
+bool IsElevatedTaskAutostartEnabled();
+bool IsProcessElevated();
 
 } // namespace hud

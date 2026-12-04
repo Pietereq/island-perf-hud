@@ -1,6 +1,5 @@
 #include "tray_icon.h"
 #include "../version.h"
-#include <cmath>
 #include <cstring>
 
 namespace hud {
@@ -39,15 +38,19 @@ bool TrayIcon::ReAdd() {
     return added_;
 }
 
-void TrayIcon::ShowUpdateBalloon(const std::wstring& latestVer) {
+void TrayIcon::ShowInfoBalloon(const std::wstring& title, const std::wstring& text) {
     if (!added_) return;
     NOTIFYICONDATAW info = nid_;
     info.uFlags = NIF_INFO;
     info.dwInfoFlags = NIIF_INFO;
-    wcsncpy(info.szInfoTitle, L"Aktualizacja Island Performance HUD", _countof(info.szInfoTitle) - 1);
-    std::wstring msg = L"Dostepna nowa wersja v" + latestVer + L" na GitHubie! Kliknij, aby pobrac i zainstalowac.";
-    wcsncpy(info.szInfo, msg.c_str(), _countof(info.szInfo) - 1);
+    wcsncpy(info.szInfoTitle, title.c_str(), _countof(info.szInfoTitle) - 1);
+    wcsncpy(info.szInfo, text.c_str(), _countof(info.szInfo) - 1);
     Shell_NotifyIconW(NIM_MODIFY, &info);
+}
+
+void TrayIcon::ShowUpdateBalloon(const std::wstring& latestVer) {
+    ShowInfoBalloon(L"Aktualizacja Island Performance HUD",
+                    L"Dostepna nowa wersja v" + latestVer + L" na GitHubie! Kliknij, aby pobrac i zainstalowac.");
 }
 
 void TrayIcon::Destroy() {
@@ -80,8 +83,10 @@ UINT TrayIcon::ShowContextMenu(HWND ownerHwnd, const AppConfig& cfg, const Updat
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CMD_TOGGLE_VISIBLE, visTxt.c_str());
     AppendMenuW(menu, MF_STRING, CMD_TOGGLE_MODE, modeTxt.c_str());
+    AppendMenuW(menu, MF_STRING | (cfg.autoHideDesktop ? MF_CHECKED : 0), CMD_TOGGLE_AUTOHIDE, L"Auto-ukrywanie na pulpicie (tylko gry)");
     AppendMenuW(menu, MF_STRING, CMD_CYCLE_POSITION, posTxt.c_str());
     AppendMenuW(menu, MF_STRING, CMD_RESET_STATS, rstTxt.c_str());
+    AppendMenuW(menu, MF_STRING, CMD_COPY_BENCHMARK, L"Kopiuj wynik benchmarku (Discord)");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     HMENU themeSub = CreatePopupMenu();
@@ -96,7 +101,9 @@ UINT TrayIcon::ShowContextMenu(HWND ownerHwnd, const AppConfig& cfg, const Updat
                 CMD_STYLE_RTSS_FULL, L"Pelny styl Classic RTSS (Tabela + Wykres)");
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(themeSub), L"Motyw UI");
 
-    AppendMenuW(menu, MF_STRING, CMD_RESTART_ADMIN, L"Uruchom jako Administrator (temp. CPU PawnIO)");
+    if (!IsProcessElevated()) {
+        AppendMenuW(menu, MF_STRING, CMD_RESTART_ADMIN, L"Uruchom jako Administrator (temp. CPU PawnIO)");
+    }
     AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATES, L"Sprawdz aktualizacje (v" HUD_VERSION_STR_W L")");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CMD_EXIT, L"Zamknij");

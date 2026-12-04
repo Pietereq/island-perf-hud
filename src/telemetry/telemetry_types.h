@@ -18,6 +18,7 @@ struct TelemetrySnapshot {
     // Frame telemetry (ETW)
     bool etwAvailable = false;
     bool hasFrames = false;
+    bool isGameActive = false; // True when a non-blacklisted foreground 3D app is presenting
     float fps = 0.0f;
     float avgFps = 0.0f;
     float fps1Low = 0.0f;
@@ -51,7 +52,7 @@ struct TelemetrySnapshot {
 
     // CPU telemetry
     std::wstring cpuName;
-    std::wstring cpuTempSource; // "PawnIO (AMD)", "PawnIO (Intel)", "HWiNFO", "ACPI", "Brak"
+    std::wstring cpuTempSource; // "PawnIO (AMD)", "PawnIO (Intel)", "HWiNFO64", "ACPI", "Brak"
     bool hasCpuTemp = false;
     float cpuTempC = 0.0f;
     bool hasCpuUsage = false;
@@ -61,14 +62,26 @@ struct TelemetrySnapshot {
     bool hasCpuPower = false;
     float cpuPowerW = 0.0f;
 
-    // System RAM
+    // System RAM & Extras (v1.1)
     float ramUsedGb = 0.0f;
     float ramTotalGb = 0.0f;
+    std::wstring clockText;   // "01:58"
+    uint32_t sessionSeconds = 0;
+    bool hasBattery = false;
+    int batteryPct = 0;
+    bool batteryCharging = false;
+    std::wstring bottleneckTag; // "GPU" / "CPU" / ""
+
+    // Session peak / average stats (for Benchmark clipboard summary)
+    float maxGpuTempC = 0.0f;
+    float maxCpuTempC = 0.0f;
+    float avgGpuPowerW = 0.0f;
+    float avgCpuPowerW = 0.0f;
 
     // Dynamic visual health state
     HealthState health = HealthState::Optimal;
-    float healthSeverity = 0.0f; // 0.0 (cool/smooth) .. 0.5 (warm) .. 1.0 (hot/stutter)
-    uint32_t dynamicAccentRgb = 0x34D399; // Computed accent color (0xRRGGBB)
+    float healthSeverity = 0.0f;
+    uint32_t dynamicAccentRgb = 0x34D399;
     uint32_t islandSyncRgb = 0x38BDF8;
     bool islandSyncValid = false;
 };

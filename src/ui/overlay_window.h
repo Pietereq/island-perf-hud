@@ -2,6 +2,7 @@
 
 #include "../config/config.h"
 #include "../telemetry/telemetry_types.h"
+#include "../utils/monitors.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -15,6 +16,10 @@
 
 namespace hud {
 
+inline constexpr UINT WM_PILL_RCLICK = WM_APP + 102;
+inline constexpr UINT WM_PILL_LCLICK = WM_APP + 103;
+inline constexpr UINT WM_PILL_MOVED  = WM_APP + 105; // wParam = x, lParam = y
+
 class OverlayWindow {
 public:
     OverlayWindow();
@@ -24,8 +29,10 @@ public:
     void Destroy();
 
     void ApplyConfig(const AppConfig& cfg);
+    void RefreshMonitors();
     void SetVisible(bool visible);
     void SetPauseTopmost(bool pause) { pauseTopmost_ = pause; }
+    bool IsAnimatingOrDragging() const { return dragging_ || isAnimating_; }
     void Render(const TelemetrySnapshot& snap);
 
     HWND GetHwnd() const { return hwnd_; }
@@ -38,6 +45,19 @@ private:
         uint32_t valueColorRgb = 0xF8FAFC;
         bool isHero = false;
         bool startNewGroup = false;
+    };
+
+    struct OsdCell {
+        std::wstring subLabel; // e.g. "TEMP", "USE", "CLK", "PWR", "FAN", "VRAM", "MCLK", "1%"
+        std::wstring value;
+        std::wstring unit;
+        uint32_t colorRgb = 0xF08218;
+    };
+
+    struct OsdRow {
+        std::wstring label;
+        uint32_t labelColorRgb = 0x26A949;
+        std::vector<OsdCell> cells;
     };
 
     struct ThemePalette {
@@ -63,25 +83,15 @@ private:
     bool RecreateTextFormats();
     bool ResizeSwapChain(UINT width, UINT height);
 
-    struct OsdCell {
-        std::wstring value;
-        std::wstring unit;
-        uint32_t colorRgb = 0xF08218;
-    };
-
-    struct OsdRow {
-        std::wstring label;
-        uint32_t labelColorRgb = 0x26A949;
-        std::vector<OsdCell> cells;
-    };
-
     void BuildChips(const TelemetrySnapshot& snap, std::vector<MetricChip>& row1, std::vector<MetricChip>& row2, bool& showGraph);
     void BuildClassicOsdRows(const TelemetrySnapshot& snap, std::vector<OsdRow>& rows, bool& showGraph);
     ThemePalette BuildPalette(const D2D1_COLOR_F& accent);
-    D2D1_COLOR_F RgbToD2D(uint32_t rgb, float alpha = 1.0f);
+    D2D1_COLOR_F RgbToD2D(uint32_t rgb, float alpha = 1.0f, bool applyBrightness = true) const;
     uint32_t TempColor(float tempC, float warn, float crit) const;
+    float ResolveGraphMaxMs(const TelemetrySnapshot& snap) const;
     float MeasureTextWidth(const std::wstring& txt, IDWriteTextFormat* fmt);
-    void DrawTextTabular(const std::wstring& txt, IDWriteTextFormat* fmt, const D2D1_RECT_F& rect, ID2D1Brush* brush, bool dropShadow = false);
+    void DrawTextTabular(const std::wstring& txt, IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
+                         const D2D1_COLOR_F& color, bool dropShadow = false);
     void DrawFrametimeGraph(const TelemetrySnapshot& snap, const D2D1_RECT_F& rect, const D2D1_COLOR_F& accent, const ThemePalette& pal);
     void DrawClassicFrametimeGraph(const TelemetrySnapshot& snap, const D2D1_RECT_F& rect, const D2D1_COLOR_F& lineColor, float scale);
     void UpdateWindowGeometry(float pillW, float pillH);
@@ -92,6 +102,18 @@ private:
     AppConfig cfg_{};
     bool clickThrough_ = true;
     bool pauseTopmost_ = false;
+    bool autoHidden_ = false;
+    bool isAnimating_ = false;
+
+    // Alt + Left-Drag state
+    bool dragging_ = false;
+    bool dragMoved_ = false;
+    POINT dragStartCursor_{};
+    int dragStartWinX_ = 0;
+    int dragStartWinY_ = 0;
+
+    // Cached monitor bounds (refreshed only on WM_DISPLAYCHANGE — zero per-frame Win32 calls!)
+    std::vector<MonitorInfoItem> cachedMonitors_;
 
     // Graphics stack
     ID3D11Device* d3dDevice_ = nullptr;
@@ -107,6 +129,10 @@ private:
     IDCompositionTarget* dcompTarget_ = nullptr;
     IDCompositionVisual* dcompVisual_ = nullptr;
 
+    // Cached reusable solid brushes (zero per-frame COM allocations!)
+    ID2D1SolidColorBrush* solidBrush_ = nullptr;
+    ID2D1SolidColorBrush* shadowBrush_ = nullptr;
+
     IDWriteTextFormat* fmtHero_ = nullptr;
     IDWriteTextFormat* fmtValue_ = nullptr;
     IDWriteTextFormat* fmtLabel_ = nullptr;
@@ -114,6 +140,7 @@ private:
     IDWriteTextFormat* fmtMicro_ = nullptr;
     IDWriteTextFormat* fmtOsdBold_ = nullptr;
     IDWriteTextFormat* fmtOsdUnit_ = nullptr;
+    IDWriteTextFormat* fmtOsdSub_ = nullptr;
 
     UINT surfaceW_ = 1;
     UINT surfaceH_ = 1;
@@ -126,7 +153,7 @@ private:
     float animR_ = 0.2f, animG_ = 0.83f, animB_ = 0.6f;
     float pulsePhase_ = 0.0f;
     bool firstFrame_ = true;
-    int topmostTick_ = 0;
+    uint64_t lastTopmostMs_ = 0;
 
     std::wstring lastFontFamily_;
     int lastFontWeight_ = 0;

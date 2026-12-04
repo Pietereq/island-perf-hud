@@ -5,6 +5,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <dwmapi.h>
+#include <uxtheme.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -13,11 +14,15 @@ namespace hud {
 
 namespace {
 
-constexpr COLORREF kColBg     = RGB(17, 21, 28);
-constexpr COLORREF kColPanel  = RGB(25, 31, 42);
-constexpr COLORREF kColInput  = RGB(32, 40, 54);
-constexpr COLORREF kColText   = RGB(236, 242, 248);
-constexpr COLORREF kColMuted  = RGB(148, 163, 184);
+constexpr COLORREF kColBg      = RGB(15, 19, 26);
+constexpr COLORREF kColPanel   = RGB(23, 29, 40);
+constexpr COLORREF kColInput   = RGB(30, 38, 52);
+constexpr COLORREF kColBtn     = RGB(32, 41, 56);
+constexpr COLORREF kColBtnAct  = RGB(24, 52, 46);
+constexpr COLORREF kColBorder  = RGB(52, 65, 85);
+constexpr COLORREF kColAccent  = RGB(52, 211, 153);
+constexpr COLORREF kColText    = RGB(238, 244, 250);
+constexpr COLORREF kColMuted   = RGB(148, 163, 184);
 
 enum CtrlId : int {
     ID_TAB_APPEARANCE = 1001,
@@ -34,23 +39,30 @@ enum CtrlId : int {
     ID_BTN_PICKCOLOR,
     ID_CMB_FONT,
     ID_CMB_WEIGHT,
+    ID_CMB_FTSCALES,
+    ID_CMB_HUDHZ,
     ID_SLD_SCALE,
     ID_LBL_SCALE,
     ID_SLD_OPACITY,
     ID_LBL_OPACITY,
     ID_SLD_RADIUS,
     ID_LBL_RADIUS,
-    ID_SLD_BORDER,
-    ID_LBL_BORDER,
+    ID_SLD_BRIGHT,
+    ID_LBL_BRIGHT,
+    ID_CHK_RTSSLBL,
+    ID_CHK_OLED,
     ID_CHK_GLOW,
     ID_CHK_DIVIDERS,
     ID_CHK_LABELS,
     ID_CHK_UNITS,
 
-    // Tab 1: Metrics
-    ID_BTN_PRESET_MINI = 1201,
+    // Tab 1: Metrics & Profiles
+    ID_BTN_PRESET_COMP = 1201,
     ID_BTN_PRESET_GAME,
+    ID_BTN_PRESET_RTSS,
     ID_BTN_PRESET_ALL,
+    ID_BTN_EXPORT_PROF,
+    ID_BTN_IMPORT_PROF,
     ID_CHK_M_FPS = 1210,
     ID_CHK_M_AVGFPS,
     ID_CHK_M_1LOW,
@@ -58,6 +70,8 @@ enum CtrlId : int {
     ID_CHK_M_FT,
     ID_CHK_M_GRAPH,
     ID_CHK_M_PROC,
+    ID_CHK_M_CLOCK,
+    ID_CHK_M_SESSION,
     ID_CHK_M_GPUTEMP,
     ID_CHK_M_GPUHOT,
     ID_CHK_M_GPUUSE,
@@ -70,10 +84,14 @@ enum CtrlId : int {
     ID_CHK_M_CPUCLK,
     ID_CHK_M_CPUPWR,
     ID_CHK_M_RAM,
+    ID_CHK_M_BATTERY,
+    ID_CHK_M_BOTTLENECK,
 
     // Tab 2: Position & Alerts
     ID_CMB_ANCHOR = 1301,
     ID_CMB_MONITOR,
+    ID_BTN_RESET_POS,
+    ID_CHK_AUTOHIDE,
     ID_SLD_MARGINX,
     ID_LBL_MARGINX,
     ID_SLD_MARGINY,
@@ -96,6 +114,8 @@ enum CtrlId : int {
     ID_BTN_HK_POS,
     ID_BTN_HK_RESET,
     ID_CHK_AUTOSTART,
+    ID_CHK_AUTOSTART_ELEV,
+    ID_BTN_COPY_BENCH,
     ID_BTN_CHECK_UPDATE,
     ID_LBL_UPDATE_STATUS,
     ID_LBL_HWINFO,
@@ -107,9 +127,48 @@ enum CtrlId : int {
 
 void ApplyDarkTitlebar(HWND hwnd) {
     BOOL dark = TRUE;
-    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
-    DWORD corner = 2 /* DWMWCP_ROUND */;
-    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
+    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
+    DWORD corner = 2;
+    DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
+}
+
+bool CopyUtf8ToClipboard(HWND owner, const std::string& s) {
+    int len = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (len <= 0) return false;
+    std::wstring w(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), len);
+    if (!OpenClipboard(owner)) return false;
+    EmptyClipboard();
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (w.size() + 1) * sizeof(wchar_t));
+    if (hMem) {
+        void* p = GlobalLock(hMem);
+        memcpy(p, w.c_str(), (w.size() + 1) * sizeof(wchar_t));
+        GlobalUnlock(hMem);
+        SetClipboardData(CF_UNICODETEXT, hMem);
+    }
+    CloseClipboard();
+    return hMem != nullptr;
+}
+
+bool ReadUtf8FromClipboard(HWND owner, std::string& out) {
+    if (!OpenClipboard(owner)) return false;
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    bool ok = false;
+    if (hData) {
+        const wchar_t* wp = static_cast<const wchar_t*>(GlobalLock(hData));
+        if (wp) {
+            std::wstring w(wp);
+            int len = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+            if (len > 0) {
+                out.resize(len);
+                WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), len, nullptr, nullptr);
+                ok = true;
+            }
+            GlobalUnlock(hData);
+        }
+    }
+    CloseClipboard();
+    return ok;
 }
 
 } // namespace
@@ -120,11 +179,13 @@ SettingsWindow::~SettingsWindow() {
 
 void SettingsWindow::Open(HINSTANCE hInst, HICON hIcon, const AppConfig& currentCfg,
                           const TelemetrySnapshot& hwInfo, OnConfigChangedFn onChange,
-                          OnCheckUpdateFn onCheckUpdate) {
+                          OnCheckUpdateFn onCheckUpdate,
+                          OnCopyBenchmarkFn onCopyBenchmark) {
     cfg_ = currentCfg;
     hwInfo_ = hwInfo;
     onChange_ = std::move(onChange);
     onCheckUpdate_ = std::move(onCheckUpdate);
+    onCopyBenchmark_ = std::move(onCopyBenchmark);
 
     if (IsOpen()) {
         PopulateFromConfig();
@@ -138,6 +199,7 @@ void SettingsWindow::Open(HINSTANCE hInst, HICON hIcon, const AppConfig& current
     HICON smIcon = static_cast<HICON>(LoadImageW(hInst_, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
     if (!bigIcon) bigIcon = hIcon;
     if (!smIcon) smIcon = hIcon;
+
     installedFonts_ = EnumerateInstalledFonts();
     auto mons = EnumerateMonitors();
     monitorLabels_.clear();
@@ -166,7 +228,7 @@ void SettingsWindow::Open(HINSTANCE hInst, HICON hIcon, const AppConfig& current
     wc.lpszClassName = L"IslandPerfHudSettingsClass";
     RegisterClassExW(&wc);
 
-    constexpr int W = 620, H = 560;
+    constexpr int W = 640, H = 600;
     int sx = (GetSystemMetrics(SM_CXSCREEN) - W) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - H) / 2;
 
@@ -177,7 +239,6 @@ void SettingsWindow::Open(HINSTANCE hInst, HICON hIcon, const AppConfig& current
 
     SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
     SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smIcon));
-
     ApplyDarkTitlebar(hwnd_);
     CreateControls();
     PopulateFromConfig();
@@ -187,9 +248,7 @@ void SettingsWindow::Open(HINSTANCE hInst, HICON hIcon, const AppConfig& current
 }
 
 void SettingsWindow::Close() {
-    if (hwnd_ && IsWindow(hwnd_)) {
-        DestroyWindow(hwnd_);
-    }
+    if (hwnd_ && IsWindow(hwnd_)) DestroyWindow(hwnd_);
     hwnd_ = nullptr;
     if (fontUi_) { DeleteObject(fontUi_); fontUi_ = nullptr; }
     if (fontBold_) { DeleteObject(fontBold_); fontBold_ = nullptr; }
@@ -201,16 +260,52 @@ void SettingsWindow::Close() {
 
 void SettingsWindow::SyncFromConfig(const AppConfig& cfg) {
     cfg_ = cfg;
-    if (IsOpen()) {
-        PopulateFromConfig();
-    }
+    if (IsOpen()) PopulateFromConfig();
 }
 
 void SettingsWindow::SetUpdateStatusText(const std::wstring& statusText) {
     updateStatusText_ = statusText;
-    if (IsOpen()) {
-        SetDlgItemTextW(hwnd_, ID_LBL_UPDATE_STATUS, updateStatusText_.c_str());
+    if (IsOpen()) SetDlgItemTextW(hwnd_, ID_LBL_UPDATE_STATUS, updateStatusText_.c_str());
+}
+
+void SettingsWindow::DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
+    if (!dis) return;
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+    int id = static_cast<int>(dis->CtlID);
+    bool isTab = (id >= ID_TAB_APPEARANCE && id <= ID_TAB_HOTKEYS);
+    bool isActiveTab = isTab && ((id - ID_TAB_APPEARANCE) == activeTab_);
+    bool isPrimary = (id == ID_BTN_CLOSE || id == ID_BTN_QUICK_RTSS);
+    bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+
+    COLORREF bg = isActiveTab ? kColBtnAct : (isPrimary ? RGB(22, 68, 56) : kColBtn);
+    if (pressed) bg = RGB(45, 58, 76);
+    COLORREF border = (isActiveTab || isPrimary) ? kColAccent : kColBorder;
+
+    HBRUSH br = CreateSolidBrush(bg);
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HGDIOBJ oldBr = SelectObject(hdc, br);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+    SelectObject(hdc, oldBr);
+    SelectObject(hdc, oldPen);
+    DeleteObject(br);
+    DeleteObject(pen);
+
+    if (isActiveTab) {
+        HBRUSH ac = CreateSolidBrush(kColAccent);
+        RECT line{rc.left + 10, rc.bottom - 3, rc.right - 10, rc.bottom - 1};
+        FillRect(hdc, &line, ac);
+        DeleteObject(ac);
     }
+
+    wchar_t txt[128] = {};
+    GetWindowTextW(dis->hwndItem, txt, 128);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, (isActiveTab || isPrimary) ? RGB(240, 253, 250) : kColText);
+    HGDIOBJ oldF = SelectObject(hdc, (isActiveTab || isPrimary) ? fontBold_ : fontUi_);
+    DrawTextW(hdc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, oldF);
 }
 
 void SettingsWindow::CreateControls() {
@@ -228,20 +323,24 @@ void SettingsWindow::CreateControls() {
     };
 
     auto mkCombo = [&](int tab, int id, int x, int y, int w, int h) {
-        return add(tab, CreateWindowExW(0, L"COMBOBOX", nullptr,
-                                        WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                        x, y, w, h, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), hInst_, nullptr));
+        HWND c = add(tab, CreateWindowExW(0, L"COMBOBOX", nullptr,
+                                          WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
+                                          x, y, w, h, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), hInst_, nullptr));
+        SetWindowTheme(c, L"DarkMode_CFD", nullptr);
+        return c;
     };
 
     auto mkCheck = [&](int tab, int id, const wchar_t* text, int x, int y, int w, int h) {
-        return add(tab, CreateWindowExW(0, L"BUTTON", text,
-                                        WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                        x, y, w, h, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), hInst_, nullptr));
+        HWND c = add(tab, CreateWindowExW(0, L"BUTTON", text,
+                                          WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                          x, y, w, h, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), hInst_, nullptr));
+        SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
+        return c;
     };
 
     auto mkBtn = [&](int tab, int id, const wchar_t* text, int x, int y, int w, int h) {
         return add(tab, CreateWindowExW(0, L"BUTTON", text,
-                                        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
                                         x, y, w, h, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), hInst_, nullptr));
     };
 
@@ -249,29 +348,30 @@ void SettingsWindow::CreateControls() {
         HWND s = add(tab, CreateWindowExW(0, TRACKBAR_CLASSW, nullptr,
                                           WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS,
                                           x, y, w, 24, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), hInst_, nullptr));
+        SetWindowTheme(s, L"DarkMode_Explorer", nullptr);
         SendMessageW(s, TBM_SETRANGE, TRUE, MAKELPARAM(minV, maxV));
         return s;
     };
 
-    // --- Header hardware status bar ---
+    // Header hardware status bar
     std::wstring hwBanner = L"GPU: " + (hwInfo_.gpuName.empty() ? L"Wykrywanie..." : hwInfo_.gpuName) +
                             L" [" + (hwInfo_.gpuBackend.empty() ? L"..." : hwInfo_.gpuBackend) + L"]   |   CPU: " +
                             (hwInfo_.cpuName.empty() ? L"Wykrywanie..." : hwInfo_.cpuName) +
                             L" [" + (hwInfo_.cpuTempSource.empty() ? L"..." : hwInfo_.cpuTempSource) + L"]";
-    mkLabel(-1, hwBanner.c_str(), 18, 12, 570, 20, ID_LBL_HWINFO, fontSmall_);
+    mkLabel(-1, hwBanner.c_str(), 18, 12, 595, 20, ID_LBL_HWINFO, fontSmall_);
 
-    // --- Top Tab Buttons ---
-    mkBtn(-1, ID_TAB_APPEARANCE, L"Wyglad i Czcionki", 18, 38, 138, 30);
-    mkBtn(-1, ID_TAB_METRICS,    L"Metryki HUD",       162, 38, 138, 30);
-    mkBtn(-1, ID_TAB_POSITION,   L"Pozycja i Alerty",  306, 38, 138, 30);
-    mkBtn(-1, ID_TAB_HOTKEYS,    L"Skroty i System",   450, 38, 138, 30);
+    // Modern dark owner-drawn top tabs
+    mkBtn(-1, ID_TAB_APPEARANCE, L"Wyglad i Czcionki", 18, 38, 144, 32);
+    mkBtn(-1, ID_TAB_METRICS,    L"Metryki i Profile", 168, 38, 144, 32);
+    mkBtn(-1, ID_TAB_POSITION,   L"Pozycja i Alerty",  318, 38, 144, 32);
+    mkBtn(-1, ID_TAB_HOTKEYS,    L"Skroty i System",   468, 38, 144, 32);
 
     // =========================================================================
     // TAB 0: WYGLAD & CZCIONKI
     // =========================================================================
     int y = 84;
     mkLabel(0, L"Motyw UI:", 20, y + 3, 120, 22, 0, fontBold_);
-    HWND cmbTheme = mkCombo(0, ID_CMB_THEME, 145, y, 210, 200);
+    HWND cmbTheme = mkCombo(0, ID_CMB_THEME, 145, y, 220, 200);
     SendMessageW(cmbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dynamic OLED (Domyslny)"));
     SendMessageW(cmbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Frosted Glass"));
     SendMessageW(cmbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Cyber Neon"));
@@ -279,115 +379,137 @@ void SettingsWindow::CreateControls() {
     SendMessageW(cmbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dynamic Island Sync"));
     SendMessageW(cmbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Classic RTSS (Afterburner)"));
 
-    mkLabel(0, L"Tryb:", 372, y + 3, 55, 22, 0, fontBold_);
-    HWND cmbView = mkCombo(0, ID_CMB_VIEWMODE, 430, y, 155, 120);
+    mkLabel(0, L"Tryb:", 380, y + 3, 45, 22, 0, fontBold_);
+    HWND cmbView = mkCombo(0, ID_CMB_VIEWMODE, 430, y, 180, 120);
     SendMessageW(cmbView, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Mini-pigulka"));
     SendMessageW(cmbView, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Rozszerzony"));
 
-    y += 36;
+    y += 35;
     mkLabel(0, L"Uklad HUD:", 20, y + 3, 120, 22, 0, fontBold_);
-    HWND cmbLay = mkCombo(0, ID_CMB_LAYOUT, 145, y, 210, 180);
+    HWND cmbLay = mkCombo(0, ID_CMB_LAYOUT, 145, y, 220, 180);
     SendMessageW(cmbLay, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Pigulka 1-wierszowa"));
     SendMessageW(cmbLay, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Karta 2-wierszowa"));
     SendMessageW(cmbLay, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Pionowy pasek"));
     SendMessageW(cmbLay, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Classic OSD (Tabela RTSS)"));
-    mkBtn(0, ID_BTN_QUICK_RTSS, L"1-klik: Classic RTSS", 372, y - 1, 213, 26);
+    mkBtn(0, ID_BTN_QUICK_RTSS, L"1-klik: Classic RTSS", 380, y - 1, 230, 27);
 
-    y += 36;
+    y += 35;
     mkLabel(0, L"Kolorystyka:", 20, y + 3, 120, 22, 0, fontBold_);
-    HWND cmbCol = mkCombo(0, ID_CMB_COLORMODE, 145, y, 250, 160);
+    HWND cmbCol = mkCombo(0, ID_CMB_COLORMODE, 145, y, 260, 160);
     SendMessageW(cmbCol, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dynamiczna (Wydajnosc i Temp)"));
     SendMessageW(cmbCol, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Staly kolor akcentu"));
     SendMessageW(cmbCol, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Sync z Dynamic Island"));
-    mkBtn(0, ID_BTN_PICKCOLOR, L"Wybierz kolor...", 408, y - 1, 177, 26);
+    mkBtn(0, ID_BTN_PICKCOLOR, L"Wybierz kolor...", 418, y - 1, 192, 27);
 
-    y += 38;
+    y += 35;
     mkLabel(0, L"Czcionka:", 20, y + 3, 120, 22, 0, fontBold_);
-    HWND cmbFont = mkCombo(0, ID_CMB_FONT, 145, y, 250, 260);
-    for (const auto& f : installedFonts_) {
-        SendMessageW(cmbFont, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(f.c_str()));
-    }
-    HWND cmbWt = mkCombo(0, ID_CMB_WEIGHT, 408, y, 177, 160);
+    HWND cmbFont = mkCombo(0, ID_CMB_FONT, 145, y, 260, 260);
+    for (const auto& f : installedFonts_) SendMessageW(cmbFont, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(f.c_str()));
+    HWND cmbWt = mkCombo(0, ID_CMB_WEIGHT, 418, y, 192, 160);
     SendMessageW(cmbWt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Regular (400)"));
     SendMessageW(cmbWt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (500)"));
     SendMessageW(cmbWt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"SemiBold (600)"));
     SendMessageW(cmbWt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Bold (700)"));
 
-    y += 42;
-    mkLabel(0, L"Skala HUD:", 20, y + 2, 120, 22);
-    mkSlider(0, ID_SLD_SCALE, 145, y, 360, 70, 180);
-    mkLabel(0, L"100%", 515, y + 2, 70, 22, ID_LBL_SCALE);
+    y += 35;
+    mkLabel(0, L"Skala wykresu FT:", 20, y + 3, 125, 22);
+    HWND cmbFt = mkCombo(0, ID_CMB_FTSCALES, 145, y, 165, 160);
+    SendMessageW(cmbFt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Auto (dynamiczna)"));
+    SendMessageW(cmbFt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"0-16.6 ms (60+ FPS)"));
+    SendMessageW(cmbFt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"0-33.3 ms (30+ FPS)"));
+    SendMessageW(cmbFt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"0-50 ms (szeroka)"));
 
-    y += 34;
-    mkLabel(0, L"Krycie tla:", 20, y + 2, 120, 22);
-    mkSlider(0, ID_SLD_OPACITY, 145, y, 360, 0, 100);
-    mkLabel(0, L"88%", 515, y + 2, 70, 22, ID_LBL_OPACITY);
-
-    y += 34;
-    mkLabel(0, L"Zaokraglenie:", 20, y + 2, 120, 22);
-    mkSlider(0, ID_SLD_RADIUS, 145, y, 360, 0, 28);
-    mkLabel(0, L"18 px", 515, y + 2, 70, 22, ID_LBL_RADIUS);
-
-    y += 34;
-    mkLabel(0, L"Ramka (obrys):", 20, y + 2, 120, 22);
-    mkSlider(0, ID_SLD_BORDER, 145, y, 360, 0, 100);
-    mkLabel(0, L"85%", 515, y + 2, 70, 22, ID_LBL_BORDER);
+    mkLabel(0, L"Odsw. HUD (VRR):", 322, y + 3, 118, 22);
+    HWND cmbHz = mkCombo(0, ID_CMB_HUDHZ, 444, y, 166, 160);
+    SendMessageW(cmbHz, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"2 Hz (Eko / RTSS)"));
+    SendMessageW(cmbHz, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"5 Hz (Niskie)"));
+    SendMessageW(cmbHz, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"15 Hz (Balans)"));
+    SendMessageW(cmbHz, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30 Hz (Zalecane)"));
+    SendMessageW(cmbHz, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"60 Hz (Ultra plynny)"));
 
     y += 38;
-    mkCheck(0, ID_CHK_GLOW,     L"Poswiata (Glow)",       20,  y, 135, 24);
-    mkCheck(0, ID_CHK_DIVIDERS, L"Separatory",            165, y, 120, 24);
-    mkCheck(0, ID_CHK_LABELS,   L"Etykiety (GPU/CPU)",    295, y, 150, 24);
-    mkCheck(0, ID_CHK_UNITS,    L"Jednostki (°C/W/MHz)",  450, y, 145, 24);
+    mkLabel(0, L"Skala HUD:", 20, y + 2, 120, 22);
+    mkSlider(0, ID_SLD_SCALE, 145, y, 385, 70, 180);
+    mkLabel(0, L"100%", 540, y + 2, 70, 22, ID_LBL_SCALE);
 
-    // =========================================================================
-    // TAB 1: METRYKI HUD
-    // =========================================================================
-    y = 84;
-    mkLabel(1, L"Szybkie presety:", 20, y + 4, 120, 22, 0, fontBold_);
-    mkBtn(1, ID_BTN_PRESET_MINI, L"Minimal (FPS + Temp)",  145, y, 145, 26);
-    mkBtn(1, ID_BTN_PRESET_GAME, L"Gaming (Zalecany)",     298, y, 140, 26);
-    mkBtn(1, ID_BTN_PRESET_ALL,  L"Pelna telemetria",      446, y, 140, 26);
+    y += 31;
+    mkLabel(0, L"Krycie tla:", 20, y + 2, 120, 22);
+    mkSlider(0, ID_SLD_OPACITY, 145, y, 385, 0, 100);
+    mkLabel(0, L"88%", 540, y + 2, 70, 22, ID_LBL_OPACITY);
 
-    y += 42;
-    mkLabel(1, L"KLATKI I WYDAJNOSC (ETW)", 20, y, 185, 20, 0, fontBold_);
-    mkLabel(1, L"KARTA GRAFICZNA (GPU)",    215, y, 185, 20, 0, fontBold_);
-    mkLabel(1, L"PROCESOR (CPU) I RAM",     415, y, 180, 20, 0, fontBold_);
+    y += 31;
+    mkLabel(0, L"Zaokraglenie:", 20, y + 2, 120, 22);
+    mkSlider(0, ID_SLD_RADIUS, 145, y, 385, 0, 28);
+    mkLabel(0, L"18 px", 540, y + 2, 70, 22, ID_LBL_RADIUS);
+
+    y += 31;
+    mkLabel(0, L"Jasnosc (HDR):", 20, y + 2, 120, 22);
+    mkSlider(0, ID_SLD_BRIGHT, 145, y, 385, 35, 100);
+    mkLabel(0, L"100%", 540, y + 2, 70, 22, ID_LBL_BRIGHT);
+
+    y += 36;
+    mkCheck(0, ID_CHK_RTSSLBL,  L"Podpisy kolumn (Classic RTSS)", 20,  y, 215, 24);
+    mkCheck(0, ID_CHK_OLED,     L"Ochrona OLED (Pixel-Shift)",    248, y, 200, 24);
+    mkCheck(0, ID_CHK_GLOW,     L"Poswiata (Glow)",               460, y, 145, 24);
 
     y += 28;
-    int step = 28;
-    // Column 1: Frames
-    mkCheck(1, ID_CHK_M_FPS,     L"FPS (biezace)",          20, y + step * 0, 180, 24);
-    mkCheck(1, ID_CHK_M_AVGFPS,  L"Srednie FPS (Avg)",      20, y + step * 1, 180, 24);
-    mkCheck(1, ID_CHK_M_1LOW,    L"1% Low FPS",             20, y + step * 2, 180, 24);
-    mkCheck(1, ID_CHK_M_01LOW,   L"0.1% Low FPS",           20, y + step * 3, 180, 24);
-    mkCheck(1, ID_CHK_M_FT,      L"Frametime (ms)",         20, y + step * 4, 180, 24);
-    mkCheck(1, ID_CHK_M_GRAPH,   L"Wykres Frametime",       20, y + step * 5, 180, 24);
-    mkCheck(1, ID_CHK_M_PROC,    L"Nazwa aktywnej gry",     20, y + step * 6, 180, 24);
+    mkCheck(0, ID_CHK_DIVIDERS, L"Separatory",                    20,  y, 130, 24);
+    mkCheck(0, ID_CHK_LABELS,   L"Etykiety (GPU/CPU)",            170, y, 160, 24);
+    mkCheck(0, ID_CHK_UNITS,    L"Jednostki (°C/W/MHz/MB)",       350, y, 210, 24);
 
-    // Column 2: GPU
-    mkCheck(1, ID_CHK_M_GPUTEMP, L"Temperatura GPU (°C)",   215, y + step * 0, 185, 24);
-    mkCheck(1, ID_CHK_M_GPUHOT,  L"Hotspot GPU (°C)",       215, y + step * 1, 185, 24);
-    mkCheck(1, ID_CHK_M_GPUUSE,  L"Obciazenie GPU (%)",     215, y + step * 2, 185, 24);
-    mkCheck(1, ID_CHK_M_GPUCLK,  L"Taktowanie GPU (MHz)",   215, y + step * 3, 185, 24);
-    mkCheck(1, ID_CHK_M_GPUPWR,  L"Pobor mocy GPU (W)",     215, y + step * 4, 185, 24);
-    mkCheck(1, ID_CHK_M_GPUVRAM, L"Pamiec VRAM (GB)",       215, y + step * 5, 185, 24);
-    mkCheck(1, ID_CHK_M_GPUFAN,  L"Wentylator GPU (%)",     215, y + step * 6, 185, 24);
+    // =========================================================================
+    // TAB 1: METRYKI & PROFILE
+    // =========================================================================
+    y = 84;
+    mkLabel(1, L"Profile:", 20, y + 4, 62, 22, 0, fontBold_);
+    mkBtn(1, ID_BTN_PRESET_COMP, L"Competitive",      88,  y, 118, 27);
+    mkBtn(1, ID_BTN_PRESET_GAME, L"Gaming (Zalec.)",  212, y, 130, 27);
+    mkBtn(1, ID_BTN_PRESET_RTSS, L"Classic RTSS",     348, y, 124, 27);
+    mkBtn(1, ID_BTN_PRESET_ALL,  L"Pelna telemetria", 478, y, 134, 27);
 
-    // Column 3: CPU & RAM
-    mkCheck(1, ID_CHK_M_CPUTEMP, L"Temperatura CPU (°C)",   415, y + step * 0, 175, 24);
-    mkCheck(1, ID_CHK_M_CPUUSE,  L"Obciazenie CPU (%)",     415, y + step * 1, 175, 24);
-    mkCheck(1, ID_CHK_M_CPUCLK,  L"Taktowanie CPU (MHz)",   415, y + step * 2, 175, 24);
-    mkCheck(1, ID_CHK_M_CPUPWR,  L"Pobor mocy CPU (W)",     415, y + step * 3, 175, 24);
-    mkCheck(1, ID_CHK_M_RAM,     L"Pamiec RAM (GB)",        415, y + step * 4, 175, 24);
+    y += 40;
+    mkLabel(1, L"KLATKI I CZAS (ETW)",    20,  y, 190, 20, 0, fontBold_);
+    mkLabel(1, L"KARTA GRAFICZNA (GPU)",  220, y, 190, 20, 0, fontBold_);
+    mkLabel(1, L"CPU, RAM I SYSTEM",      425, y, 185, 20, 0, fontBold_);
 
-    mkLabel(1, L"Wskazowka: czujniki nieobslugiwane na danym PC sa automatycznie ukrywane.", 20, y + step * 8 + 10, 565, 20, 0, fontSmall_);
+    y += 26;
+    int step = 27;
+    mkCheck(1, ID_CHK_M_FPS,        L"FPS (biezace)",        20, y + step * 0, 185, 24);
+    mkCheck(1, ID_CHK_M_AVGFPS,     L"Srednie FPS (Avg)",    20, y + step * 1, 185, 24);
+    mkCheck(1, ID_CHK_M_1LOW,       L"1% Low FPS",           20, y + step * 2, 185, 24);
+    mkCheck(1, ID_CHK_M_01LOW,      L"0.1% Low FPS",         20, y + step * 3, 185, 24);
+    mkCheck(1, ID_CHK_M_FT,         L"Frametime (ms)",       20, y + step * 4, 185, 24);
+    mkCheck(1, ID_CHK_M_GRAPH,      L"Wykres Frametime",     20, y + step * 5, 185, 24);
+    mkCheck(1, ID_CHK_M_PROC,       L"Nazwa aktywnej gry",   20, y + step * 6, 185, 24);
+    mkCheck(1, ID_CHK_M_CLOCK,      L"Zegar (HH:MM)",        20, y + step * 7, 185, 24);
+    mkCheck(1, ID_CHK_M_SESSION,    L"Czas sesji gry",       20, y + step * 8, 185, 24);
+
+    mkCheck(1, ID_CHK_M_GPUTEMP,    L"Temperatura GPU (°C)", 220, y + step * 0, 190, 24);
+    mkCheck(1, ID_CHK_M_GPUHOT,     L"Hotspot GPU (°C)",     220, y + step * 1, 190, 24);
+    mkCheck(1, ID_CHK_M_GPUUSE,     L"Obciazenie GPU (%)",   220, y + step * 2, 190, 24);
+    mkCheck(1, ID_CHK_M_GPUCLK,     L"Taktowanie GPU (MHz)", 220, y + step * 3, 190, 24);
+    mkCheck(1, ID_CHK_M_GPUPWR,     L"Pobor mocy GPU (W)",   220, y + step * 4, 190, 24);
+    mkCheck(1, ID_CHK_M_GPUVRAM,    L"VRAM (GB / MB+MCLK)",  220, y + step * 5, 190, 24);
+    mkCheck(1, ID_CHK_M_GPUFAN,     L"Wentylator GPU (%)",   220, y + step * 6, 190, 24);
+
+    mkCheck(1, ID_CHK_M_CPUTEMP,    L"Temperatura CPU (°C)", 425, y + step * 0, 185, 24);
+    mkCheck(1, ID_CHK_M_CPUUSE,     L"Obciazenie CPU (%)",   425, y + step * 1, 185, 24);
+    mkCheck(1, ID_CHK_M_CPUCLK,     L"Taktowanie CPU (MHz)", 425, y + step * 2, 185, 24);
+    mkCheck(1, ID_CHK_M_CPUPWR,     L"Pobor mocy CPU (W)",   425, y + step * 3, 185, 24);
+    mkCheck(1, ID_CHK_M_RAM,        L"Pamiec RAM (GB/MB)",   425, y + step * 4, 185, 24);
+    mkCheck(1, ID_CHK_M_BOTTLENECK, L"Wskaznik GPU/CPU-LIM", 425, y + step * 5, 185, 24);
+    mkCheck(1, ID_CHK_M_BATTERY,    L"Bateria laptopa (%)",  425, y + step * 6, 185, 24);
+
+    int py = y + step * 9 + 14;
+    mkBtn(1, ID_BTN_EXPORT_PROF, L"Eksportuj profil do schowka (JSON)", 20, py, 285, 28);
+    mkBtn(1, ID_BTN_IMPORT_PROF, L"Importuj profil ze schowka (JSON)",  320, py, 290, 28);
 
     // =========================================================================
     // TAB 2: POZYCJA & ALERTY
     // =========================================================================
     y = 84;
-    mkLabel(2, L"Pozycja na ekranie:", 20, y + 3, 145, 22, 0, fontBold_);
-    HWND cmbAnc = mkCombo(2, ID_CMB_ANCHOR, 170, y, 185, 200);
+    mkLabel(2, L"Pozycja:", 20, y + 3, 72, 22, 0, fontBold_);
+    HWND cmbAnc = mkCombo(2, ID_CMB_ANCHOR, 95, y, 160, 200);
     SendMessageW(cmbAnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Gora — Lewo"));
     SendMessageW(cmbAnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Gora — Srodek"));
     SendMessageW(cmbAnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Gora — Prawo"));
@@ -395,53 +517,58 @@ void SettingsWindow::CreateControls() {
     SendMessageW(cmbAnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dol — Srodek"));
     SendMessageW(cmbAnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dol — Prawo"));
 
-    mkLabel(2, L"Monitor:", 368, y + 3, 60, 22, 0, fontBold_);
-    HWND cmbMon = mkCombo(2, ID_CMB_MONITOR, 432, y, 155, 160);
-    for (const auto& ml : monitorLabels_) {
-        SendMessageW(cmbMon, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ml.c_str()));
-    }
+    mkLabel(2, L"Monitor:", 266, y + 3, 60, 22, 0, fontBold_);
+    HWND cmbMon = mkCombo(2, ID_CMB_MONITOR, 330, y, 165, 160);
+    for (const auto& ml : monitorLabels_) SendMessageW(cmbMon, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ml.c_str()));
+    mkBtn(2, ID_BTN_RESET_POS, L"Reset pozycji", 505, y - 1, 105, 27);
 
-    y += 38;
-    mkLabel(2, L"Margines poziomy X:", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_MARGINX, 170, y, 335, 0, 260);
-    mkLabel(2, L"18 px", 515, y + 2, 70, 22, ID_LBL_MARGINX);
+    y += 34;
+    mkLabel(2, L"Wskazowka: przytrzymaj Alt i przeciagnij HUD mysza w dowolne miejsce (z przyciaganiem do krawedzi).", 20, y, 590, 20, 0, fontSmall_);
+
+    y += 24;
+    mkCheck(2, ID_CHK_AUTOHIDE, L"Tryb 'Tylko w grach' — automatycznie ukrywaj HUD na pulpicie i w przegladarkach", 20, y, 585, 24);
 
     y += 32;
+    mkLabel(2, L"Margines poziomy X:", 20, y + 2, 145, 22);
+    mkSlider(2, ID_SLD_MARGINX, 170, y, 360, 0, 260);
+    mkLabel(2, L"18 px", 540, y + 2, 70, 22, ID_LBL_MARGINX);
+
+    y += 30;
     mkLabel(2, L"Margines pionowy Y:", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_MARGINY, 170, y, 335, 0, 260);
-    mkLabel(2, L"18 px", 515, y + 2, 70, 22, ID_LBL_MARGINY);
-
-    y += 40;
-    mkLabel(2, L"PROGI KOLOROW DYNAMICZNYCH (CIEPLO / ALERT)", 20, y, 420, 22, 0, fontBold_);
-
-    y += 28;
-    mkLabel(2, L"GPU Cieplo (°C):", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_GPUWARN, 170, y, 335, 50, 90);
-    mkLabel(2, L"70 °C", 515, y + 2, 70, 22, ID_LBL_GPUWARN);
-
-    y += 30;
-    mkLabel(2, L"GPU Alert (°C):", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_GPUCRIT, 170, y, 335, 60, 100);
-    mkLabel(2, L"82 °C", 515, y + 2, 70, 22, ID_LBL_GPUCRIT);
-
-    y += 30;
-    mkLabel(2, L"CPU Cieplo (°C):", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_CPUWARN, 170, y, 335, 55, 95);
-    mkLabel(2, L"75 °C", 515, y + 2, 70, 22, ID_LBL_CPUWARN);
-
-    y += 30;
-    mkLabel(2, L"CPU Alert (°C):", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_CPUCRIT, 170, y, 335, 65, 105);
-    mkLabel(2, L"88 °C", 515, y + 2, 70, 22, ID_LBL_CPUCRIT);
-
-    y += 30;
-    mkLabel(2, L"Alert niskiego FPS:", 20, y + 2, 145, 22);
-    mkSlider(2, ID_SLD_FPSWARN, 170, y, 335, 20, 144);
-    mkLabel(2, L"60 FPS", 515, y + 2, 70, 22, ID_LBL_FPSWARN);
+    mkSlider(2, ID_SLD_MARGINY, 170, y, 360, 0, 260);
+    mkLabel(2, L"18 px", 540, y + 2, 70, 22, ID_LBL_MARGINY);
 
     y += 36;
+    mkLabel(2, L"PROGI KOLOROW DYNAMICZNYCH (CIEPLO / ALERT)", 20, y, 420, 22, 0, fontBold_);
+
+    y += 26;
+    mkLabel(2, L"GPU Cieplo (°C):", 20, y + 2, 145, 22);
+    mkSlider(2, ID_SLD_GPUWARN, 170, y, 360, 50, 90);
+    mkLabel(2, L"70 °C", 540, y + 2, 70, 22, ID_LBL_GPUWARN);
+
+    y += 28;
+    mkLabel(2, L"GPU Alert (°C):", 20, y + 2, 145, 22);
+    mkSlider(2, ID_SLD_GPUCRIT, 170, y, 360, 60, 100);
+    mkLabel(2, L"82 °C", 540, y + 2, 70, 22, ID_LBL_GPUCRIT);
+
+    y += 28;
+    mkLabel(2, L"CPU Cieplo (°C):", 20, y + 2, 145, 22);
+    mkSlider(2, ID_SLD_CPUWARN, 170, y, 360, 55, 95);
+    mkLabel(2, L"75 °C", 540, y + 2, 70, 22, ID_LBL_CPUWARN);
+
+    y += 28;
+    mkLabel(2, L"CPU Alert (°C):", 20, y + 2, 145, 22);
+    mkSlider(2, ID_SLD_CPUCRIT, 170, y, 360, 65, 105);
+    mkLabel(2, L"88 °C", 540, y + 2, 70, 22, ID_LBL_CPUCRIT);
+
+    y += 28;
+    mkLabel(2, L"Alert niskiego FPS:", 20, y + 2, 145, 22);
+    mkSlider(2, ID_SLD_FPSWARN, 170, y, 360, 20, 144);
+    mkLabel(2, L"60 FPS", 540, y + 2, 70, 22, ID_LBL_FPSWARN);
+
+    y += 34;
     mkLabel(2, L"Odswiezanie czujnikow:", 20, y + 3, 145, 22);
-    HWND cmbPoll = mkCombo(2, ID_CMB_POLL, 170, y, 160, 140);
+    HWND cmbPoll = mkCombo(2, ID_CMB_POLL, 170, y, 175, 140);
     SendMessageW(cmbPoll, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"250 ms (Szybkie)"));
     SendMessageW(cmbPoll, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"500 ms (Zalecane)"));
     SendMessageW(cmbPoll, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1000 ms (Eko)"));
@@ -449,60 +576,60 @@ void SettingsWindow::CreateControls() {
     // =========================================================================
     // TAB 3: SKROTY & SYSTEM
     // =========================================================================
-    y = 90;
-    mkLabel(3, L"Kliknij przycisk skrotu, a nastepnie wcisnij kombinacje (np. Alt+H lub Ctrl+Shift+O):", 20, y, 565, 22, 0, fontSmall_);
+    y = 86;
+    mkLabel(3, L"Kliknij przycisk skrotu i wcisnij kombinacje (Delete lub Backspace wylacza dany skrot):", 20, y, 590, 22, 0, fontSmall_);
 
-    y += 34;
-    mkLabel(3, L"Pokaz / Ukryj HUD:", 20, y + 5, 240, 22, 0, fontBold_);
-    mkBtn(3, ID_BTN_HK_VIS, L"Alt+F9", 270, y, 200, 28);
+    y += 30;
+    mkLabel(3, L"Pokaz / Ukryj HUD:", 20, y + 5, 260, 22, 0, fontBold_);
+    mkBtn(3, ID_BTN_HK_VIS, L"Alt+F9", 290, y, 210, 28);
 
-    y += 40;
-    mkLabel(3, L"Przelacz tryb (Mini / Rozszerzony):", 20, y + 5, 240, 22, 0, fontBold_);
-    mkBtn(3, ID_BTN_HK_MODE, L"Alt+F10", 270, y, 200, 28);
+    y += 38;
+    mkLabel(3, L"Przelacz tryb (Mini / Rozszerzony):", 20, y + 5, 260, 22, 0, fontBold_);
+    mkBtn(3, ID_BTN_HK_MODE, L"Alt+F10", 290, y, 210, 28);
 
-    y += 40;
-    mkLabel(3, L"Zmien pozycje na ekranie:", 20, y + 5, 240, 22, 0, fontBold_);
-    mkBtn(3, ID_BTN_HK_POS, L"Alt+F11", 270, y, 200, 28);
+    y += 38;
+    mkLabel(3, L"Zmien pozycje na ekranie:", 20, y + 5, 260, 22, 0, fontBold_);
+    mkBtn(3, ID_BTN_HK_POS, L"Alt+F11", 290, y, 210, 28);
 
-    y += 40;
-    mkLabel(3, L"Resetuj statystyki (Avg / 1% / 0.1%):", 20, y + 5, 240, 22, 0, fontBold_);
-    mkBtn(3, ID_BTN_HK_RESET, L"Alt+F12", 270, y, 200, 28);
+    y += 38;
+    mkLabel(3, L"Resetuj statystyki (Avg / 1% / 0.1%):", 20, y + 5, 260, 22, 0, fontBold_);
+    mkBtn(3, ID_BTN_HK_RESET, L"Alt+F12", 290, y, 210, 28);
 
     y += 46;
-    mkCheck(3, ID_CHK_AUTOSTART, L"Uruchamiaj Island Performance HUD automatycznie ze startem Windows", 20, y, 540, 24);
+    mkCheck(3, ID_CHK_AUTOSTART,      L"Autostart z Windows (zwykly — bez uprawnien Admin)", 20, y, 560, 24);
+    y += 28;
+    mkCheck(3, ID_CHK_AUTOSTART_ELEV, L"Autostart bez UAC (Harmonogram Zadan — pelna temp. i moc CPU PawnIO po restarcie!)", 20, y, 590, 24);
 
-    y += 34;
-    mkBtn(3, ID_BTN_CHECK_UPDATE, L"Sprawdz aktualizacje (GitHub)", 20, y, 220, 28);
+    y += 38;
+    mkBtn(3, ID_BTN_COPY_BENCH,   L"Kopiuj podsumowanie benchmarku (Discord)", 20, y, 310, 28);
+    mkBtn(3, ID_BTN_CHECK_UPDATE, L"Sprawdz aktualizacje (GitHub)",           342, y, 268, 28);
+
+    y += 36;
     std::wstring initUpd = updateStatusText_.empty() ? L"Wersja: v" HUD_VERSION_STR_W L" (Pietereq/island-perf-hud)" : updateStatusText_;
-    mkLabel(3, initUpd.c_str(), 252, y + 5, 335, 22, ID_LBL_UPDATE_STATUS, fontSmall_);
+    mkLabel(3, initUpd.c_str(), 20, y, 590, 20, ID_LBL_UPDATE_STATUS, fontSmall_);
 
-    y += 40;
-    std::wstring statusInfo = L"Status ETW (FPS/Frametime): " +
-        std::wstring(hwInfo_.etwAvailable ? L"AKTYWNY (bez wstrzykiwania DLL, bezpieczny z Riot Vanguard)"
+    y += 26;
+    std::wstring statusInfo = L"Status ETW: " +
+        std::wstring(hwInfo_.etwAvailable ? L"AKTYWNY (bez DLL injection, Riot Vanguard-safe)"
                                           : L"NIEDOSTEPNY (uruchom jako Admin lub dodaj konto do 'Performance Log Users')") +
         L"\r\nZrodlo temp. CPU: " + (hwInfo_.cpuTempSource.empty() ? L"Brak" : hwInfo_.cpuTempSource) +
-        L"  (Obsluguje: PawnIO AMD/Intel, HWiNFO64 Shared Memory, ACPI)";
-    mkLabel(3, statusInfo.c_str(), 20, y, 565, 50, 0, fontSmall_);
+        L"  |  Uprawnienia: " + (IsProcessElevated() ? L"Administrator" : L"Standardowe");
+    mkLabel(3, statusInfo.c_str(), 20, y, 590, 44, 0, fontSmall_);
 
-    // --- Footer ---
-    mkBtn(-1, ID_BTN_RESET_DEFAULTS, L"Przywroc domyslne", 18, 476, 155, 32);
-    mkBtn(-1, ID_BTN_CLOSE,          L"Zapisz i zamknij",  440, 476, 148, 32);
+    // Footer
+    mkBtn(-1, ID_BTN_RESET_DEFAULTS, L"Przywroc domyslne", 18, 514, 165, 34);
+    mkBtn(-1, ID_BTN_CLOSE,          L"Zapisz i zamknij",  445, 514, 167, 34);
 }
 
 void SettingsWindow::SwitchTab(int tabIdx) {
     activeTab_ = std::clamp(tabIdx, 0, 3);
     for (int t = 0; t < 4; ++t) {
         int show = (t == activeTab_) ? SW_SHOW : SW_HIDE;
-        for (HWND h : tabControls_[t]) {
-            ShowWindow(h, show);
-        }
+        for (HWND h : tabControls_[t]) ShowWindow(h, show);
     }
-    // Highlight active tab button font
     for (int t = 0; t < 4; ++t) {
         HWND btn = GetDlgItem(hwnd_, ID_TAB_APPEARANCE + t);
-        if (btn) {
-            SendMessageW(btn, WM_SETFONT, reinterpret_cast<WPARAM>(t == activeTab_ ? fontBold_ : fontUi_), TRUE);
-        }
+        if (btn) InvalidateRect(btn, nullptr, TRUE);
     }
     InvalidateRect(hwnd_, nullptr, TRUE);
 }
@@ -527,23 +654,30 @@ void SettingsWindow::PopulateFromConfig() {
     }
     setCmb(ID_CMB_FONT, fontIdx);
 
-    int wtIdx = 2;
-    if (cfg_.fontWeight <= 450) wtIdx = 0;
-    else if (cfg_.fontWeight <= 550) wtIdx = 1;
-    else if (cfg_.fontWeight <= 650) wtIdx = 2;
-    else wtIdx = 3;
+    int wtIdx = (cfg_.fontWeight <= 450) ? 0 : (cfg_.fontWeight <= 550 ? 1 : (cfg_.fontWeight <= 650 ? 2 : 3));
     setCmb(ID_CMB_WEIGHT, wtIdx);
+    setCmb(ID_CMB_FTSCALES, static_cast<int>(cfg_.frametimeScale));
+
+    int hzIdx = 3;
+    if (cfg_.hudRefreshHz <= 3) hzIdx = 0;
+    else if (cfg_.hudRefreshHz <= 8) hzIdx = 1;
+    else if (cfg_.hudRefreshHz <= 20) hzIdx = 2;
+    else if (cfg_.hudRefreshHz <= 40) hzIdx = 3;
+    else hzIdx = 4;
+    setCmb(ID_CMB_HUDHZ, hzIdx);
 
     int sc = static_cast<int>(std::lround(cfg_.scale * 100.0f));
     int op = static_cast<int>(std::lround(cfg_.bgOpacity * 100.0f));
     int rad = static_cast<int>(std::lround(cfg_.cornerRadius));
-    int bor = static_cast<int>(std::lround(cfg_.borderIntensity * 100.0f));
+    int br = static_cast<int>(std::lround(cfg_.textBrightness * 100.0f));
 
     setSld(ID_SLD_SCALE, sc);   SetDlgItemTextW(hwnd_, ID_LBL_SCALE, (std::to_wstring(sc) + L"%").c_str());
     setSld(ID_SLD_OPACITY, op); SetDlgItemTextW(hwnd_, ID_LBL_OPACITY, (std::to_wstring(op) + L"%").c_str());
     setSld(ID_SLD_RADIUS, rad); SetDlgItemTextW(hwnd_, ID_LBL_RADIUS, (std::to_wstring(rad) + L" px").c_str());
-    setSld(ID_SLD_BORDER, bor); SetDlgItemTextW(hwnd_, ID_LBL_BORDER, (std::to_wstring(bor) + L"%").c_str());
+    setSld(ID_SLD_BRIGHT, br);  SetDlgItemTextW(hwnd_, ID_LBL_BRIGHT, (std::to_wstring(br) + L"%").c_str());
 
+    setChk(ID_CHK_RTSSLBL, cfg_.rtssColumnLabels);
+    setChk(ID_CHK_OLED, cfg_.oledPixelShift);
     setChk(ID_CHK_GLOW, cfg_.glowEffect);
     setChk(ID_CHK_DIVIDERS, cfg_.showDividers);
     setChk(ID_CHK_LABELS, cfg_.showLabels);
@@ -557,6 +691,8 @@ void SettingsWindow::PopulateFromConfig() {
     setChk(ID_CHK_M_FT, cfg_.metrics.showFrametime);
     setChk(ID_CHK_M_GRAPH, cfg_.metrics.showFrametimeGraph);
     setChk(ID_CHK_M_PROC, cfg_.metrics.showProcessName);
+    setChk(ID_CHK_M_CLOCK, cfg_.metrics.showClock);
+    setChk(ID_CHK_M_SESSION, cfg_.metrics.showSessionTime);
 
     setChk(ID_CHK_M_GPUTEMP, cfg_.metrics.showGpuTemp);
     setChk(ID_CHK_M_GPUHOT, cfg_.metrics.showGpuHotspot);
@@ -571,10 +707,13 @@ void SettingsWindow::PopulateFromConfig() {
     setChk(ID_CHK_M_CPUCLK, cfg_.metrics.showCpuClock);
     setChk(ID_CHK_M_CPUPWR, cfg_.metrics.showCpuPower);
     setChk(ID_CHK_M_RAM, cfg_.metrics.showRam);
+    setChk(ID_CHK_M_BOTTLENECK, cfg_.metrics.showBottleneck);
+    setChk(ID_CHK_M_BATTERY, cfg_.metrics.showBattery);
 
     // Tab 2
     setCmb(ID_CMB_ANCHOR, static_cast<int>(cfg_.anchor));
     setCmb(ID_CMB_MONITOR, std::clamp(cfg_.monitorIndex, 0, static_cast<int>(monitorLabels_.size()) - 1));
+    setChk(ID_CHK_AUTOHIDE, cfg_.autoHideDesktop);
     setSld(ID_SLD_MARGINX, cfg_.marginX); SetDlgItemTextW(hwnd_, ID_LBL_MARGINX, (std::to_wstring(cfg_.marginX) + L" px").c_str());
     setSld(ID_SLD_MARGINY, cfg_.marginY); SetDlgItemTextW(hwnd_, ID_LBL_MARGINY, (std::to_wstring(cfg_.marginY) + L" px").c_str());
 
@@ -599,32 +738,54 @@ void SettingsWindow::PopulateFromConfig() {
     SetDlgItemTextW(hwnd_, ID_BTN_HK_POS, FormatHotkey(cfg_.hkCyclePosition).c_str());
     SetDlgItemTextW(hwnd_, ID_BTN_HK_RESET, FormatHotkey(cfg_.hkResetStats).c_str());
     setChk(ID_CHK_AUTOSTART, cfg_.startWithWindows);
+    setChk(ID_CHK_AUTOSTART_ELEV, cfg_.startElevatedTask);
 
     syncing_ = false;
 }
 
 void SettingsWindow::ApplyPreset(int presetId) {
     auto& m = cfg_.metrics;
-    if (presetId == 0) { // Minimal
+    if (presetId == 0) { // Competitive (ultra clean)
+        cfg_.theme = UiTheme::DynamicOled;
+        cfg_.layout = LayoutStyle::SingleRow;
         cfg_.viewMode = ViewMode::Mini;
-        m.showFps = true; m.showAvgFps = false; m.showFps1Low = false; m.showFps01Low = false;
+        cfg_.hudRefreshHz = 15;
+        m.showFps = true; m.showAvgFps = false; m.showFps1Low = true; m.showFps01Low = false;
         m.showFrametime = false; m.showFrametimeGraph = false; m.showProcessName = false;
         m.showGpuTemp = true; m.showGpuHotspot = false; m.showGpuUsage = false; m.showGpuClock = false;
         m.showGpuPower = false; m.showGpuVram = false; m.showGpuFan = false;
         m.showCpuTemp = true; m.showCpuUsage = false; m.showCpuClock = false; m.showCpuPower = false;
-        m.showRam = false;
+        m.showRam = false; m.showBottleneck = false;
     } else if (presetId == 1) { // Gaming recommended
+        cfg_.theme = UiTheme::DynamicOled;
+        cfg_.layout = LayoutStyle::TwoRowCard;
         cfg_.viewMode = ViewMode::Extended;
         m.showFps = true; m.showAvgFps = false; m.showFps1Low = true; m.showFps01Low = true;
         m.showFrametime = true; m.showFrametimeGraph = true; m.showProcessName = false;
         m.showGpuTemp = true; m.showGpuHotspot = false; m.showGpuUsage = true; m.showGpuClock = false;
         m.showGpuPower = true; m.showGpuVram = true; m.showGpuFan = false;
         m.showCpuTemp = true; m.showCpuUsage = true; m.showCpuClock = false; m.showCpuPower = true;
+        m.showRam = true; m.showBottleneck = true;
+    } else if (presetId == 2) { // Classic RTSS crystal-clear table
+        cfg_.theme = UiTheme::ClassicRtss;
+        cfg_.layout = LayoutStyle::ClassicOsd;
+        cfg_.viewMode = ViewMode::Extended;
+        cfg_.fontFamily = L"Bahnschrift";
+        cfg_.fontWeight = 700;
+        cfg_.bgOpacity = 0.25f;
+        cfg_.cornerRadius = 8.0f;
+        cfg_.rtssColumnLabels = true;
+        cfg_.hudRefreshHz = 5;
+        m.showFps = true; m.showAvgFps = false; m.showFps1Low = true; m.showFps01Low = true;
+        m.showFrametime = true; m.showFrametimeGraph = true;
+        m.showGpuTemp = true; m.showGpuUsage = true; m.showGpuClock = true; m.showGpuPower = true; m.showGpuVram = true;
+        m.showCpuTemp = true; m.showCpuUsage = true; m.showCpuClock = true; m.showCpuPower = true;
         m.showRam = true;
     } else { // Full Telemetry
         cfg_.viewMode = ViewMode::Extended;
         m.showFps = true; m.showAvgFps = true; m.showFps1Low = true; m.showFps01Low = true;
         m.showFrametime = true; m.showFrametimeGraph = true; m.showProcessName = true;
+        m.showClock = true; m.showSessionTime = true; m.showBottleneck = true; m.showBattery = true;
         m.showGpuTemp = true; m.showGpuHotspot = true; m.showGpuUsage = true; m.showGpuClock = true;
         m.showGpuPower = true; m.showGpuVram = true; m.showGpuFan = true;
         m.showCpuTemp = true; m.showCpuUsage = true; m.showCpuClock = true; m.showCpuPower = true;
@@ -642,28 +803,28 @@ void SettingsWindow::NotifyChanged(bool hotkeysChanged) {
 
 void SettingsWindow::BeginCaptureHotkey(int slot) {
     capturingSlot_ = slot;
-    int btnId = ID_BTN_HK_VIS + slot;
-    SetDlgItemTextW(hwnd_, btnId, L"Wcisnij kombinacje...");
+    SetDlgItemTextW(hwnd_, ID_BTN_HK_VIS + slot, L"Wcisnij klawisz (Del=Wylacz)...");
     SetFocus(hwnd_);
 }
 
 void SettingsWindow::FinishCaptureHotkey(UINT vk) {
     if (capturingSlot_ < 0 || capturingSlot_ > 3) return;
-    if (vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN) {
-        return; // Wait for non-modifier key
-    }
+    if (vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN) return;
     if (vk == VK_ESCAPE) {
         capturingSlot_ = -1;
         PopulateFromConfig();
         return;
     }
 
-    UINT mod = 0;
-    if (GetKeyState(VK_CONTROL) & 0x8000) mod |= MOD_CONTROL;
-    if (GetKeyState(VK_MENU) & 0x8000)    mod |= MOD_ALT;
-    if (GetKeyState(VK_SHIFT) & 0x8000)   mod |= MOD_SHIFT;
+    HotkeySpec spec{0, 0};
+    if (vk != VK_DELETE && vk != VK_BACK) {
+        UINT mod = 0;
+        if (GetKeyState(VK_CONTROL) & 0x8000) mod |= MOD_CONTROL;
+        if (GetKeyState(VK_MENU) & 0x8000)    mod |= MOD_ALT;
+        if (GetKeyState(VK_SHIFT) & 0x8000)   mod |= MOD_SHIFT;
+        spec = {mod, vk};
+    }
 
-    HotkeySpec spec{mod, vk};
     if (capturingSlot_ == 0) cfg_.hkToggleVisible = spec;
     else if (capturingSlot_ == 1) cfg_.hkToggleMode = spec;
     else if (capturingSlot_ == 2) cfg_.hkCyclePosition = spec;
@@ -689,12 +850,15 @@ LRESULT CALLBACK SettingsWindow::StaticWndProc(HWND hwnd, UINT msg, WPARAM wPara
 
 LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+        case WM_DRAWITEM:
+            DrawOwnerButton(reinterpret_cast<const DRAWITEMSTRUCT*>(lParam));
+            return TRUE;
+
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN: {
             HDC hdc = reinterpret_cast<HDC>(wParam);
-            HWND ctrl = reinterpret_cast<HWND>(lParam);
-            int id = GetDlgCtrlID(ctrl);
-            SetTextColor(hdc, (id == ID_LBL_HWINFO) ? kColMuted : kColText);
+            int id = GetDlgCtrlID(reinterpret_cast<HWND>(lParam));
+            SetTextColor(hdc, (id == ID_LBL_HWINFO || id == ID_LBL_UPDATE_STATUS) ? kColMuted : kColText);
             SetBkColor(hdc, kColBg);
             return reinterpret_cast<LRESULT>(brBg_);
         }
@@ -731,15 +895,17 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     cfg_.cornerRadius = static_cast<float>(pos);
                     SetDlgItemTextW(hwnd, ID_LBL_RADIUS, (std::to_wstring(pos) + L" px").c_str());
                     break;
-                case ID_SLD_BORDER:
-                    cfg_.borderIntensity = static_cast<float>(pos) / 100.0f;
-                    SetDlgItemTextW(hwnd, ID_LBL_BORDER, (std::to_wstring(pos) + L"%").c_str());
+                case ID_SLD_BRIGHT:
+                    cfg_.textBrightness = static_cast<float>(pos) / 100.0f;
+                    SetDlgItemTextW(hwnd, ID_LBL_BRIGHT, (std::to_wstring(pos) + L"%").c_str());
                     break;
                 case ID_SLD_MARGINX:
+                    cfg_.useCustomPos = false;
                     cfg_.marginX = pos;
                     SetDlgItemTextW(hwnd, ID_LBL_MARGINX, (std::to_wstring(pos) + L" px").c_str());
                     break;
                 case ID_SLD_MARGINY:
+                    cfg_.useCustomPos = false;
                     cfg_.marginY = pos;
                     SetDlgItemTextW(hwnd, ID_LBL_MARGINY, (std::to_wstring(pos) + L" px").c_str());
                     break;
@@ -774,13 +940,11 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int id = LOWORD(wParam);
             int code = HIWORD(wParam);
 
-            // Tabs
             if (id >= ID_TAB_APPEARANCE && id <= ID_TAB_HOTKEYS) {
                 SwitchTab(id - ID_TAB_APPEARANCE);
                 return 0;
             }
 
-            // Combos
             if (code == CBN_SELCHANGE) {
                 int sel = static_cast<int>(SendDlgItemMessageW(hwnd, id, CB_GETCURSEL, 0, 0));
                 if (sel < 0) break;
@@ -797,8 +961,20 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         cfg_.fontWeight = kW[std::clamp(sel, 0, 3)];
                         break;
                     }
-                    case ID_CMB_ANCHOR: cfg_.anchor = static_cast<Anchor>(sel); break;
-                    case ID_CMB_MONITOR: cfg_.monitorIndex = sel; break;
+                    case ID_CMB_FTSCALES: cfg_.frametimeScale = static_cast<FrametimeScale>(sel); break;
+                    case ID_CMB_HUDHZ: {
+                        static constexpr int kHz[5] = {2, 5, 15, 30, 60};
+                        cfg_.hudRefreshHz = kHz[std::clamp(sel, 0, 4)];
+                        break;
+                    }
+                    case ID_CMB_ANCHOR:
+                        cfg_.useCustomPos = false;
+                        cfg_.anchor = static_cast<Anchor>(sel);
+                        break;
+                    case ID_CMB_MONITOR:
+                        cfg_.useCustomPos = false;
+                        cfg_.monitorIndex = sel;
+                        break;
                     case ID_CMB_POLL: {
                         static constexpr int kP[3] = {250, 500, 1000};
                         cfg_.pollIntervalMs = kP[std::clamp(sel, 0, 2)];
@@ -809,22 +985,10 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 return 0;
             }
 
-            // Buttons & Checkboxes
             if (code == BN_CLICKED) {
                 auto chk = [&](int cid) { return IsDlgButtonChecked(hwnd, cid) == BST_CHECKED; };
                 switch (id) {
-                    case ID_BTN_QUICK_RTSS:
-                        cfg_.theme = UiTheme::ClassicRtss;
-                        cfg_.layout = LayoutStyle::ClassicOsd;
-                        cfg_.viewMode = ViewMode::Extended;
-                        cfg_.fontFamily = L"Bahnschrift";
-                        cfg_.fontWeight = 700;
-                        cfg_.bgOpacity = 0.0f;
-                        cfg_.cornerRadius = 6.0f;
-                        cfg_.metrics.showFrametimeGraph = true;
-                        PopulateFromConfig();
-                        NotifyChanged(false);
-                        return 0;
+                    case ID_BTN_QUICK_RTSS: ApplyPreset(2); return 0;
 
                     case ID_BTN_PICKCOLOR: {
                         static COLORREF custom[16] = {
@@ -849,36 +1013,80 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         }
                         return 0;
                     }
-                    case ID_CHK_GLOW: cfg_.glowEffect = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_RTSSLBL:  cfg_.rtssColumnLabels = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_OLED:     cfg_.oledPixelShift = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_GLOW:     cfg_.glowEffect = chk(id); NotifyChanged(); return 0;
                     case ID_CHK_DIVIDERS: cfg_.showDividers = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_LABELS: cfg_.showLabels = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_UNITS: cfg_.showUnits = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_LABELS:   cfg_.showLabels = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_UNITS:    cfg_.showUnits = chk(id); NotifyChanged(); return 0;
 
-                    case ID_BTN_PRESET_MINI: ApplyPreset(0); return 0;
+                    case ID_BTN_PRESET_COMP: ApplyPreset(0); return 0;
                     case ID_BTN_PRESET_GAME: ApplyPreset(1); return 0;
-                    case ID_BTN_PRESET_ALL:  ApplyPreset(2); return 0;
+                    case ID_BTN_PRESET_RTSS: ApplyPreset(2); return 0;
+                    case ID_BTN_PRESET_ALL:  ApplyPreset(3); return 0;
 
-                    case ID_CHK_M_FPS:     cfg_.metrics.showFps = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_AVGFPS:  cfg_.metrics.showAvgFps = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_1LOW:    cfg_.metrics.showFps1Low = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_01LOW:   cfg_.metrics.showFps01Low = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_FT:      cfg_.metrics.showFrametime = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_GRAPH:   cfg_.metrics.showFrametimeGraph = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_PROC:    cfg_.metrics.showProcessName = chk(id); NotifyChanged(); return 0;
+                    case ID_BTN_EXPORT_PROF: {
+                        if (CopyUtf8ToClipboard(hwnd, SerializeConfigToJson(cfg_))) {
+                            MessageBoxW(hwnd, L"Profil konfiguracji (JSON) zostal skopiowany do schowka!\nMozesz wyslac go znajomemu na Discordzie.",
+                                        L"Eksport profilu", MB_OK | MB_ICONINFORMATION);
+                        }
+                        return 0;
+                    }
+                    case ID_BTN_IMPORT_PROF: {
+                        std::string clip;
+                        if (ReadUtf8FromClipboard(hwnd, clip)) {
+                            AppConfig imported = cfg_;
+                            if (DeserializeConfigFromJson(clip, imported)) {
+                                cfg_ = imported;
+                                PopulateFromConfig();
+                                NotifyChanged(true);
+                                MessageBoxW(hwnd, L"Zaimportowano profil ze schowka!", L"Import profilu", MB_OK | MB_ICONINFORMATION);
+                                return 0;
+                            }
+                        }
+                        MessageBoxW(hwnd, L"W schowku nie znaleziono poprawnego profilu JSON Island Performance HUD.",
+                                    L"Import profilu", MB_OK | MB_ICONWARNING);
+                        return 0;
+                    }
 
-                    case ID_CHK_M_GPUTEMP: cfg_.metrics.showGpuTemp = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_GPUHOT:  cfg_.metrics.showGpuHotspot = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_GPUUSE:  cfg_.metrics.showGpuUsage = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_GPUCLK:  cfg_.metrics.showGpuClock = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_GPUPWR:  cfg_.metrics.showGpuPower = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_GPUVRAM: cfg_.metrics.showGpuVram = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_GPUFAN:  cfg_.metrics.showGpuFan = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_FPS:        cfg_.metrics.showFps = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_AVGFPS:     cfg_.metrics.showAvgFps = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_1LOW:       cfg_.metrics.showFps1Low = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_01LOW:      cfg_.metrics.showFps01Low = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_FT:         cfg_.metrics.showFrametime = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_GRAPH:      cfg_.metrics.showFrametimeGraph = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_PROC:       cfg_.metrics.showProcessName = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_CLOCK:      cfg_.metrics.showClock = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_SESSION:    cfg_.metrics.showSessionTime = chk(id); NotifyChanged(); return 0;
 
-                    case ID_CHK_M_CPUTEMP: cfg_.metrics.showCpuTemp = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_CPUUSE:  cfg_.metrics.showCpuUsage = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_CPUCLK:  cfg_.metrics.showCpuClock = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_CPUPWR:  cfg_.metrics.showCpuPower = chk(id); NotifyChanged(); return 0;
-                    case ID_CHK_M_RAM:     cfg_.metrics.showRam = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_GPUTEMP:    cfg_.metrics.showGpuTemp = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_GPUHOT:     cfg_.metrics.showGpuHotspot = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_GPUUSE:     cfg_.metrics.showGpuUsage = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_GPUCLK:     cfg_.metrics.showGpuClock = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_GPUPWR:     cfg_.metrics.showGpuPower = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_GPUVRAM:    cfg_.metrics.showGpuVram = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_GPUFAN:     cfg_.metrics.showGpuFan = chk(id); NotifyChanged(); return 0;
+
+                    case ID_CHK_M_CPUTEMP:    cfg_.metrics.showCpuTemp = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_CPUUSE:     cfg_.metrics.showCpuUsage = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_CPUCLK:     cfg_.metrics.showCpuClock = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_CPUPWR:     cfg_.metrics.showCpuPower = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_RAM:        cfg_.metrics.showRam = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_BOTTLENECK: cfg_.metrics.showBottleneck = chk(id); NotifyChanged(); return 0;
+                    case ID_CHK_M_BATTERY:    cfg_.metrics.showBattery = chk(id); NotifyChanged(); return 0;
+
+                    case ID_BTN_RESET_POS:
+                        cfg_.useCustomPos = false;
+                        cfg_.anchor = Anchor::TopLeft;
+                        cfg_.marginX = 18; cfg_.marginY = 18;
+                        PopulateFromConfig();
+                        NotifyChanged();
+                        return 0;
+
+                    case ID_CHK_AUTOHIDE:
+                        cfg_.autoHideDesktop = chk(id);
+                        NotifyChanged();
+                        return 0;
 
                     case ID_BTN_HK_VIS:   BeginCaptureHotkey(0); return 0;
                     case ID_BTN_HK_MODE:  BeginCaptureHotkey(1); return 0;
@@ -888,7 +1096,30 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     case ID_CHK_AUTOSTART:
                         cfg_.startWithWindows = chk(id);
                         SetStartWithWindows(cfg_.startWithWindows);
+                        if (cfg_.startWithWindows && cfg_.startElevatedTask) {
+                            cfg_.startElevatedTask = false;
+                            SetElevatedTaskAutostart(false);
+                            PopulateFromConfig();
+                        }
                         NotifyChanged(false);
+                        return 0;
+
+                    case ID_CHK_AUTOSTART_ELEV: {
+                        bool want = chk(id);
+                        if (SetElevatedTaskAutostart(want)) {
+                            cfg_.startElevatedTask = want;
+                            if (want) cfg_.startWithWindows = false;
+                        } else {
+                            MessageBoxW(hwnd, L"Nie udalo sie skonfigurowac zadania Harmonogramu Zadan (wymagana zgoda UAC).",
+                                        L"Autostart bez UAC", MB_OK | MB_ICONWARNING);
+                        }
+                        PopulateFromConfig();
+                        NotifyChanged(false);
+                        return 0;
+                    }
+
+                    case ID_BTN_COPY_BENCH:
+                        if (onCopyBenchmark_) onCopyBenchmark_();
                         return 0;
 
                     case ID_BTN_CHECK_UPDATE:
@@ -899,6 +1130,7 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     case ID_BTN_RESET_DEFAULTS:
                         cfg_ = AppConfig{};
                         cfg_.startWithWindows = IsStartWithWindowsEnabled();
+                        cfg_.startElevatedTask = IsElevatedTaskAutostartEnabled();
                         PopulateFromConfig();
                         NotifyChanged(true);
                         return 0;

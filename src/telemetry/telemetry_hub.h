@@ -9,6 +9,7 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include <string>
 
 namespace hud {
 
@@ -23,10 +24,12 @@ public:
     void ResetFrameStats();
 
     TelemetrySnapshot GetSnapshot();
+    std::wstring BuildBenchmarkReport();
 
 private:
     void WorkerLoop();
     bool ReadWindhawkLiveArtColor(uint32_t& outRgb);
+    void FillExtras(TelemetrySnapshot& snap);
     void ComputeHealthAndAccent(TelemetrySnapshot& snap, const AppConfig& cfg);
 
     EtwFpsTracker etw_;
@@ -41,6 +44,15 @@ private:
 
     std::mutex snapMutex_;
     TelemetrySnapshot latest_{};
+
+    // Session benchmark accumulators
+    float maxGpuTemp_ = 0.0f;
+    float maxCpuTemp_ = 0.0f;
+    double sumGpuPower_ = 0.0;
+    uint64_t cntGpuPower_ = 0;
+    double sumCpuPower_ = 0.0;
+    uint64_t cntCpuPower_ = 0;
+    uint64_t appStartTick_ = 0;
 
     std::wstring cachedIslandRegPath_;
     bool islandPathScanned_ = false;

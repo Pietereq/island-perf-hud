@@ -1,5 +1,6 @@
 #include "config.h"
 
+#include <shellapi.h>
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -112,6 +113,22 @@ void ReadWStr(const std::string& j, const char* k, std::wstring& v) {
     }
 }
 
+bool RunHiddenSchtasks(const std::wstring& args, bool elevated) {
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = elevated ? L"runas" : L"open";
+    sei.lpFile = L"schtasks.exe";
+    sei.lpParameters = args.c_str();
+    sei.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&sei) || !sei.hProcess) return false;
+    WaitForSingleObject(sei.hProcess, 8000);
+    DWORD exitCode = 1;
+    GetExitCodeProcess(sei.hProcess, &exitCode);
+    CloseHandle(sei.hProcess);
+    return exitCode == 0;
+}
+
 } // namespace
 
 std::wstring GetConfigPath() {
@@ -125,22 +142,17 @@ std::wstring GetConfigPath() {
     return p + L"config.json";
 }
 
-bool LoadConfig(AppConfig& cfg) {
-    std::wstring path = GetConfigPath();
-    std::ifstream ifs(std::string(WideToUtf8(path)), std::ios::binary);
-    if (!ifs.is_open()) {
-        cfg.startWithWindows = IsStartWithWindowsEnabled();
-        return false;
-    }
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    std::string j = ss.str();
+bool DeserializeConfigFromJson(const std::string& j, AppConfig& cfg) {
+    if (j.find('{') == std::string::npos || j.find('}') == std::string::npos) return false;
 
     ReadBool(j, "visible", cfg.visible);
     int tmp = 0;
     tmp = (int)cfg.viewMode; ReadInt(j, "viewMode", tmp, 0, 1); cfg.viewMode = (ViewMode)tmp;
     ReadInt(j, "pollIntervalMs", cfg.pollIntervalMs, 200, 2000);
+    ReadInt(j, "hudRefreshHz", cfg.hudRefreshHz, 2, 60);
+    ReadBool(j, "autoHideDesktop", cfg.autoHideDesktop);
     ReadBool(j, "startWithWindows", cfg.startWithWindows);
+    ReadBool(j, "startElevatedTask", cfg.startElevatedTask);
 
     tmp = (int)cfg.theme; ReadInt(j, "theme", tmp, 0, 5); cfg.theme = (UiTheme)tmp;
     tmp = (int)cfg.layout; ReadInt(j, "layout", tmp, 0, 3); cfg.layout = (LayoutStyle)tmp;
@@ -153,6 +165,10 @@ bool LoadConfig(AppConfig& cfg) {
     ReadFloat(j, "bgOpacity", cfg.bgOpacity, 0.0f, 1.0f);
     ReadFloat(j, "cornerRadius", cfg.cornerRadius, 0.0f, 28.0f);
     ReadFloat(j, "borderIntensity", cfg.borderIntensity, 0.0f, 1.0f);
+    ReadFloat(j, "textBrightness", cfg.textBrightness, 0.35f, 1.0f);
+    tmp = (int)cfg.frametimeScale; ReadInt(j, "frametimeScale", tmp, 0, 3); cfg.frametimeScale = (FrametimeScale)tmp;
+    ReadBool(j, "rtssColumnLabels", cfg.rtssColumnLabels);
+    ReadBool(j, "oledPixelShift", cfg.oledPixelShift);
     ReadBool(j, "showDividers", cfg.showDividers);
     ReadBool(j, "showUnits", cfg.showUnits);
     ReadBool(j, "showLabels", cfg.showLabels);
@@ -168,6 +184,9 @@ bool LoadConfig(AppConfig& cfg) {
     ReadInt(j, "monitorIndex", cfg.monitorIndex, 0, 16);
     ReadInt(j, "marginX", cfg.marginX, 0, 400);
     ReadInt(j, "marginY", cfg.marginY, 0, 400);
+    ReadBool(j, "useCustomPos", cfg.useCustomPos);
+    ReadInt(j, "customPosX", cfg.customPosX, -8000, 16000);
+    ReadInt(j, "customPosY", cfg.customPosY, -8000, 16000);
 
     // Metrics
     ReadBool(j, "showFps", cfg.metrics.showFps);
@@ -192,6 +211,10 @@ bool LoadConfig(AppConfig& cfg) {
 
     ReadBool(j, "showRam", cfg.metrics.showRam);
     ReadBool(j, "showProcessName", cfg.metrics.showProcessName);
+    ReadBool(j, "showClock", cfg.metrics.showClock);
+    ReadBool(j, "showSessionTime", cfg.metrics.showSessionTime);
+    ReadBool(j, "showBattery", cfg.metrics.showBattery);
+    ReadBool(j, "showBottleneck", cfg.metrics.showBottleneck);
 
     // Hotkeys
     uint32_t u = 0;
@@ -210,18 +233,18 @@ bool LoadConfig(AppConfig& cfg) {
     return true;
 }
 
-bool SaveConfig(const AppConfig& cfg) {
-    std::wstring path = GetConfigPath();
-    std::ofstream ofs(std::string(WideToUtf8(path)), std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) return false;
-
+std::string SerializeConfigToJson(const AppConfig& cfg) {
+    std::ostringstream ofs;
     auto b = [](bool v) { return v ? "true" : "false"; };
     ofs << std::fixed << std::setprecision(3);
     ofs << "{\n";
     ofs << "  \"visible\": " << b(cfg.visible) << ",\n";
     ofs << "  \"viewMode\": " << (int)cfg.viewMode << ",\n";
     ofs << "  \"pollIntervalMs\": " << cfg.pollIntervalMs << ",\n";
+    ofs << "  \"hudRefreshHz\": " << cfg.hudRefreshHz << ",\n";
+    ofs << "  \"autoHideDesktop\": " << b(cfg.autoHideDesktop) << ",\n";
     ofs << "  \"startWithWindows\": " << b(cfg.startWithWindows) << ",\n";
+    ofs << "  \"startElevatedTask\": " << b(cfg.startElevatedTask) << ",\n";
 
     ofs << "  \"theme\": " << (int)cfg.theme << ",\n";
     ofs << "  \"layout\": " << (int)cfg.layout << ",\n";
@@ -234,6 +257,10 @@ bool SaveConfig(const AppConfig& cfg) {
     ofs << "  \"bgOpacity\": " << cfg.bgOpacity << ",\n";
     ofs << "  \"cornerRadius\": " << cfg.cornerRadius << ",\n";
     ofs << "  \"borderIntensity\": " << cfg.borderIntensity << ",\n";
+    ofs << "  \"textBrightness\": " << cfg.textBrightness << ",\n";
+    ofs << "  \"frametimeScale\": " << (int)cfg.frametimeScale << ",\n";
+    ofs << "  \"rtssColumnLabels\": " << b(cfg.rtssColumnLabels) << ",\n";
+    ofs << "  \"oledPixelShift\": " << b(cfg.oledPixelShift) << ",\n";
     ofs << "  \"showDividers\": " << b(cfg.showDividers) << ",\n";
     ofs << "  \"showUnits\": " << b(cfg.showUnits) << ",\n";
     ofs << "  \"showLabels\": " << b(cfg.showLabels) << ",\n";
@@ -249,6 +276,9 @@ bool SaveConfig(const AppConfig& cfg) {
     ofs << "  \"monitorIndex\": " << cfg.monitorIndex << ",\n";
     ofs << "  \"marginX\": " << cfg.marginX << ",\n";
     ofs << "  \"marginY\": " << cfg.marginY << ",\n";
+    ofs << "  \"useCustomPos\": " << b(cfg.useCustomPos) << ",\n";
+    ofs << "  \"customPosX\": " << cfg.customPosX << ",\n";
+    ofs << "  \"customPosY\": " << cfg.customPosY << ",\n";
 
     ofs << "  \"showFps\": " << b(cfg.metrics.showFps) << ",\n";
     ofs << "  \"showAvgFps\": " << b(cfg.metrics.showAvgFps) << ",\n";
@@ -272,6 +302,10 @@ bool SaveConfig(const AppConfig& cfg) {
 
     ofs << "  \"showRam\": " << b(cfg.metrics.showRam) << ",\n";
     ofs << "  \"showProcessName\": " << b(cfg.metrics.showProcessName) << ",\n";
+    ofs << "  \"showClock\": " << b(cfg.metrics.showClock) << ",\n";
+    ofs << "  \"showSessionTime\": " << b(cfg.metrics.showSessionTime) << ",\n";
+    ofs << "  \"showBattery\": " << b(cfg.metrics.showBattery) << ",\n";
+    ofs << "  \"showBottleneck\": " << b(cfg.metrics.showBottleneck) << ",\n";
 
     ofs << "  \"hkToggleVisibleMod\": " << cfg.hkToggleVisible.modifiers << ",\n";
     ofs << "  \"hkToggleVisibleVk\": " << cfg.hkToggleVisible.vk << ",\n";
@@ -282,11 +316,45 @@ bool SaveConfig(const AppConfig& cfg) {
     ofs << "  \"hkResetStatsMod\": " << cfg.hkResetStats.modifiers << ",\n";
     ofs << "  \"hkResetStatsVk\": " << cfg.hkResetStats.vk << "\n";
     ofs << "}\n";
-    return true;
+    return ofs.str();
+}
+
+bool LoadConfig(AppConfig& cfg) {
+    std::wstring path = GetConfigPath();
+    HANDLE hf = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) {
+        cfg.startWithWindows = IsStartWithWindowsEnabled();
+        cfg.startElevatedTask = IsElevatedTaskAutostartEnabled();
+        return false;
+    }
+    DWORD sz = GetFileSize(hf, nullptr);
+    std::string j;
+    if (sz > 0 && sz < 1024 * 1024) {
+        j.resize(sz);
+        DWORD read = 0;
+        ReadFile(hf, j.data(), sz, &read, nullptr);
+        j.resize(read);
+    }
+    CloseHandle(hf);
+    bool ok = DeserializeConfigFromJson(j, cfg);
+    cfg.startWithWindows = IsStartWithWindowsEnabled();
+    cfg.startElevatedTask = IsElevatedTaskAutostartEnabled();
+    return ok;
+}
+
+bool SaveConfig(const AppConfig& cfg) {
+    std::wstring path = GetConfigPath();
+    std::string data = SerializeConfigToJson(cfg);
+    HANDLE hf = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    BOOL ok = WriteFile(hf, data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
+    CloseHandle(hf);
+    return ok && written == data.size();
 }
 
 std::wstring FormatHotkey(const HotkeySpec& hk) {
-    if (hk.vk == 0) return L"Brak";
+    if (hk.vk == 0) return L"Wylaczony";
     std::wstring s;
     if (hk.modifiers & MOD_CONTROL) s += L"Ctrl+";
     if (hk.modifiers & MOD_ALT) s += L"Alt+";
@@ -343,6 +411,38 @@ bool IsStartWithWindowsEnabled() {
     bool exists = (RegQueryValueExW(key, L"IslandPerfHud", nullptr, &type, nullptr, &size) == ERROR_SUCCESS);
     RegCloseKey(key);
     return exists;
+}
+
+bool IsProcessElevated() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    TOKEN_ELEVATION elev{};
+    DWORD sz = sizeof(elev);
+    bool res = false;
+    if (GetTokenInformation(token, TokenElevation, &elev, sz, &sz)) {
+        res = (elev.TokenIsElevated != 0);
+    }
+    CloseHandle(token);
+    return res;
+}
+
+bool SetElevatedTaskAutostart(bool enable) {
+    bool needUac = !IsProcessElevated();
+    if (enable) {
+        // Avoid duplicate startup with standard HKCU Run
+        SetStartWithWindows(false);
+        wchar_t exePath[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        std::wstring args = L"/Create /F /TN \"IslandPerfHud\" /SC ONLOGON /RL HIGHEST /TR \"\\\"" +
+                            std::wstring(exePath) + L"\\\"\"";
+        return RunHiddenSchtasks(args, needUac);
+    } else {
+        return RunHiddenSchtasks(L"/Delete /F /TN \"IslandPerfHud\"", needUac);
+    }
+}
+
+bool IsElevatedTaskAutostartEnabled() {
+    return RunHiddenSchtasks(L"/Query /TN \"IslandPerfHud\"", false);
 }
 
 } // namespace hud

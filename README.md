@@ -35,12 +35,14 @@ Został zaprojektowany jako estetyczna alternatywa dla MSI Afterburner / RivaTun
 | Funkcja | Opis |
 | :--- | :--- |
 | 🎨 **6 motywów UI** | `Dynamic OLED`, `Frosted Glass`, `Cyber Neon`, `Minimal Stealth`, `Dynamic Island Sync` (Windhawk `liveArtColor`) oraz **`Classic RTSS (Afterburner)`** |
-| 🧩 **4 układy HUD** | `Pigułka 1-wierszowa`, `Karta 2-wierszowa`, `Pionowy pasek` oraz **`Classic OSD (Tabela RTSS)`** z wykresem `Frametime` |
-| 🔤 **Dowolne czcionki** | Pełny wybór czcionek zainstalowanych w Windows + **cyfry tabelaryczne (`tnum`)**, dzięki którym FPS nie „skacze” w poziomie |
-| 🌡️ **Kolorystyka dynamiczna** | Płynne przejście kolorów **Szmaragd → Bursztyn → Czerwień z pulsem** w zależności od temperatur GPU/CPU i wykrytego stutteru |
-| 🔍 **Auto-detekcja sprzętu** | Wyślij znajomemu — sam rozpozna dedykowane GPU (**NVIDIA NVML**, **AMD ADL**, **Intel / DXGI+PDH**) oraz CPU (**AMD Ryzen** i **Intel Core**) |
-| 🔄 **Powiadomienia o aktualizacjach** | Automatycznie sprawdza GitHub Releases w tle i powiadamia w zasobniku o nowej wersji z 1-klik pobraniem instalatora |
-| 🪶 **Ultralekki narzut** | Pojedynczy natywny plik binarny (~1.9 MB), sprzętowe renderowanie GPU przez DirectComposition, znikome użycie CPU |
+| 🧩 **4 układy HUD** | `Pigułka 1-wierszowa`, `Karta 2-wierszowa`, `Pionowy pasek` oraz **`Classic OSD (Tabela RTSS)`** z czytelnymi podpisami kolumn (`TEMP`, `USE`, `CLOCK`, `POWER`, `FAN`, `VRAM`, `1% LOW`) i wykresem `Frametime` |
+| 🔤 **Dowolne czcionki + HDR/OLED** | Pełny wybór czcionek Windows + **cyfry tabelaryczne (`tnum`)**, ochrona **OLED Pixel-Shift** oraz suwak **jasności HDR** |
+| ⚡ **Przyjazny dla G-Sync / FreeSync** | Konfigurowalne odświeżanie HUD (`2–60 Hz`), `Present(0, 0)`, cache pędzli D2D i sortowanie percentyli co 300 ms — niemal zerowy narzut CPU/GPU |
+| 🎮 **Tryb „Tylko w grach” + Drag** | Przeciąganie myszą **`Alt + LPM`** z magnetycznym przyciąganiem, automatyczne ukrywanie na pulpicie i czarna lista przeglądarek/Discorda |
+| 🔍 **Auto-detekcja + Benchmark** | Auto-wykrywanie GPU (**NVML / AMD ADL / DXGI**) i CPU (**Ryzen / Intel + PawnIO / HWiNFO / ACPI**), **autostart bez UAC** oraz 1-klik eksport benchmarku na Discorda |
+| 🔄 **Auto-aktualizacje z GitHuba** | Automatycznie powiadamia w zasobniku o nowej wersji na GitHub Releases i pobiera instalator jednym kliknięciem |
+
+Zobacz pełną listę zmian w **[CHANGELOG.md](CHANGELOG.md)**.
 
 ---
 
@@ -73,8 +75,9 @@ Wszystkie skróty możesz dowolnie zmienić w oknie Ustawień (zakładka **Skró
 
 | Skrót / Akcja | Działanie |
 | :--- | :--- |
+| **`Alt + LPM` (przeciągnij)** | Swobodne przesuwanie HUD-a myszą z przyciąganiem do krawędzi i rogów |
+| **`Alt + LPM` (klik)** | Otwiera ciemne okno Ustawień Windows 11 (z podglądem na żywo) |
 | **`Alt + PPM` na pigułce** | Otwiera menu kontekstowe prosto przy HUD-zie |
-| **`Alt + LPM` na pigułce** | Otwiera ciemne okno Ustawień (z podglądem na żywo) |
 | **`Alt + F8`** | Otwiera okno Ustawień z dowolnego miejsca |
 | **`Alt + F9`** | Pokaż / Ukryj HUD |
 | **`Alt + F10`** | Przełącz tryb (`Mini-pigułka` ↔ `Rozszerzony`) |
